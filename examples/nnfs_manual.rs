@@ -1,5 +1,3 @@
-extern crate blas_src;
-
 use ndarray::{Array2, Axis};
 use ndarray_rand::rand_distr::Uniform;
 use ndarray_rand::RandomExt;

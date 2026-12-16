@@ -27,8 +27,6 @@ pub fn clamp64<D: Dimension>(arr: &mut Array<f64, D>) {
 
 #[cfg(test)]
 mod test {
-    extern crate blas_src;
-
     use ndarray::Array2;
 
     use crate::Layer;

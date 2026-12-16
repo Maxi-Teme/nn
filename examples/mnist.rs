@@ -1,5 +1,3 @@
-extern crate blas_src;
-
 use ndarray::{s, Array1, Array2};
 use nn::conversions::one_hot_encode;
 use nn::{Layer, Loss, Model, Sequential};

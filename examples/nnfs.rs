@@ -1,5 +1,3 @@
-extern crate blas_src;
-
 use nn::{Layer, Loss, Model, Sequential};
 
 use nn::conversions::one_hot_encode;

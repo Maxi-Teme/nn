@@ -8,11 +8,9 @@ edition = "2021"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
-ndarray = { version = "0.15", features = ["blas", "serde-1"] }
+ndarray = { version = "0.15", features = ["serde-1"] }
 ndarray-rand = "0.14"
 ndarray-stats = "0.5"
-openblas-src = { version = "0.10.7", features = ["cblas", "system"] }
 
 [dev-dependencies]
 mnist_read = "*"
-blas-src = { version = "0.8", features = ["openblas"] }
