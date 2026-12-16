@@ -71,7 +71,7 @@ impl Loss {
 
 trait LossFn {
     fn mean_loss(&self, predicions: &Array2<f64>, targets: &Array2<f64>)
-        -> f64;
+    -> f64;
 
     fn accuracy(&self, predicions: &Array2<f64>, targets: &Array2<f64>) -> f64;
 

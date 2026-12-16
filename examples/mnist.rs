@@ -1,9 +1,9 @@
-use ndarray::{s, Array1, Array2};
+use ndarray::{Array1, Array2, s};
 use nn::conversions::one_hot_encode;
 use nn::{Layer, Loss, Model, Sequential};
 
-pub fn load_mnist_dataset(
-) -> ((Array2<f64>, Array2<f64>), (Array2<f64>, Array2<f64>)) {
+pub fn load_mnist_dataset()
+-> ((Array2<f64>, Array2<f64>), (Array2<f64>, Array2<f64>)) {
     let image_size = 28 * 28;
 
     let x_train_raw: Vec<f64> =

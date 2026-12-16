@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 
 use ndarray::Array2;
-use ndarray_rand::rand_distr::Uniform;
 use ndarray_rand::RandomExt;
+use ndarray_rand::rand_distr::Uniform;
 
 /// Asserts that two arrays have the same shape and are element-wise within
 /// `tol` of each other.

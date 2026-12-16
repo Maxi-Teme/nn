@@ -1,6 +1,6 @@
 use ndarray::{Array2, Axis};
-use ndarray_rand::rand_distr::Uniform;
 use ndarray_rand::RandomExt;
+use ndarray_rand::rand_distr::Uniform;
 use nn::conversions::one_hot_encode;
 use nn::functions::{
     accuracy, ccr_mean, relu, relu_grad, softmax, softmax_and_ccr_grad,

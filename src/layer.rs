@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use ndarray::{Array1, Array2, Axis};
+use ndarray_rand::RandomExt;
 use ndarray_rand::rand::Rng;
 use ndarray_rand::rand_distr::Uniform;
-use ndarray_rand::RandomExt;
 
 use crate::functions::{relu, relu_grad, softmax, softmax_grad};
 

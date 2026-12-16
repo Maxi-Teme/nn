@@ -61,11 +61,7 @@ fn relu_input_gradient_matches_numeric() {
     // Keep inputs away from the kink at 0, where the derivative is undefined.
     let x = random(4, 5, 0.1, 1.0)
         * Array2::from_shape_fn((4, 5), |(i, j)| {
-            if (i + j) % 2 == 0 {
-                1.0
-            } else {
-                -1.0
-            }
+            if (i + j) % 2 == 0 { 1.0 } else { -1.0 }
         });
     check_input_gradient(Layer::new_relu(), x, 5);
 }

@@ -1,7 +1,7 @@
 mod common;
 
 use common::{assert_close, numeric_grad, random};
-use ndarray::{array, Array2, Axis};
+use ndarray::{Array2, Axis, array};
 use nn::clamp64;
 use nn::functions::{
     accuracy, argmax, ccr_grad, ccr_mean, relu, relu_grad, softmax,

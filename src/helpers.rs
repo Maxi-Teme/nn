@@ -1,6 +1,6 @@
 use ndarray::{Array, Array1, Array2};
-use ndarray_rand::rand_distr::Normal;
 use ndarray_rand::RandomExt;
+use ndarray_rand::rand_distr::Normal;
 
 pub fn spiral_data(
     points: usize,
