@@ -1,16 +1,15 @@
 [package]
 name = "nn"
 version = "0.1.0"
-edition = "2021"
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+edition = "2024"
+rust-version = "1.85"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
-ndarray = { version = "0.15", features = ["serde-1"] }
-ndarray-rand = "0.14"
-ndarray-stats = "0.5"
+ndarray = { version = "0.17", features = ["serde"] }
+ndarray-rand = "0.16"
+ndarray-stats = "0.7"
 
 [dev-dependencies]
-mnist_read = "*"
+mnist_read = "1"

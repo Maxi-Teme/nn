@@ -22,9 +22,8 @@ pub fn spiral_data(
         let r2 = r.clone();
         let mut c = Vec::<f64>::new();
         for (x, y) in (r * t.map(|x| (x).sin()))
-            .into_raw_vec()
             .iter()
-            .zip((r2 * t.map(|x| (x).cos())).into_raw_vec().iter())
+            .zip((r2 * t.map(|x| (x).cos())).iter())
         {
             c.push(*x);
             c.push(*y);

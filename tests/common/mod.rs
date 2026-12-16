@@ -21,7 +21,7 @@ pub fn assert_close(actual: &Array2<f64>, expected: &Array2<f64>, tol: f64) {
 
 /// Random matrix with entries uniformly drawn from `[low, high)`.
 pub fn random(rows: usize, cols: usize, low: f64, high: f64) -> Array2<f64> {
-    Array2::random((rows, cols), Uniform::new(low, high))
+    Array2::random((rows, cols), Uniform::new(low, high).expect("low < high"))
 }
 
 /// Central finite-difference gradient of the scalar function `f` at `x`.

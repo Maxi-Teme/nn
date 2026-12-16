@@ -17,19 +17,19 @@ fn main() {
 
     let mut weights_1 = Array2::<f64>::random(
         (n_inputs, hidden_layer_size),
-        Uniform::new(-0.1, 0.1),
+        Uniform::new(-0.1, 0.1).unwrap(),
     );
     let mut biases_1 = Array2::<f64>::zeros((1, hidden_layer_size));
 
     let mut weights_2 = Array2::<f64>::random(
         (hidden_layer_size, hidden_layer_size),
-        Uniform::new(-0.1, 0.1),
+        Uniform::new(-0.1, 0.1).unwrap(),
     );
     let mut biases_2 = Array2::<f64>::zeros((1, hidden_layer_size));
 
     let mut weights_out = Array2::<f64>::random(
         (hidden_layer_size, n_outputs),
-        Uniform::new(-0.1, 0.1),
+        Uniform::new(-0.1, 0.1).unwrap(),
     );
     let mut biases_out = Array2::<f64>::zeros((1, n_outputs));
 

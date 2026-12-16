@@ -103,7 +103,7 @@ impl Dense {
         Self {
             weights: Array2::<f64>::random(
                 (n_inputs, size),
-                Uniform::new(-1.0, 1.0),
+                Uniform::new(-1.0, 1.0).unwrap(),
             ),
             biases: Array1::<f64>::zeros(size),
 
@@ -163,9 +163,9 @@ impl Dropout {
     }
 
     fn update_mask(&mut self) -> Array1<f64> {
-        let mut rng = ndarray_rand::rand::thread_rng();
+        let mut rng = ndarray_rand::rand::rng();
         Array1::<f64>::ones(self.mask.len()).map(|i| {
-            if rng.gen_ratio(self.frac.0, self.frac.1) {
+            if rng.random_ratio(self.frac.0, self.frac.1) {
                 0f64
             } else {
                 *i
