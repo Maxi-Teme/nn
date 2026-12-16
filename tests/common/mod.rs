@@ -1,0 +1,48 @@
+//! Shared helpers for the integration tests.
+#![allow(dead_code)]
+
+use ndarray::Array2;
+use ndarray_rand::rand_distr::Uniform;
+use ndarray_rand::RandomExt;
+
+/// Asserts that two arrays have the same shape and are element-wise within
+/// `tol` of each other.
+#[track_caller]
+pub fn assert_close(actual: &Array2<f64>, expected: &Array2<f64>, tol: f64) {
+    assert_eq!(actual.shape(), expected.shape(), "shape mismatch");
+    for ((idx, a), e) in actual.indexed_iter().zip(expected.iter()) {
+        assert!(
+            (a - e).abs() <= tol,
+            "mismatch at {idx:?}: actual {a}, expected {e} (tol {tol})\n\
+             actual:\n{actual}\nexpected:\n{expected}"
+        );
+    }
+}
+
+/// Random matrix with entries uniformly drawn from `[low, high)`.
+pub fn random(rows: usize, cols: usize, low: f64, high: f64) -> Array2<f64> {
+    Array2::random((rows, cols), Uniform::new(low, high))
+}
+
+/// Central finite-difference gradient of the scalar function `f` at `x`.
+pub fn numeric_grad(
+    x: &Array2<f64>,
+    f: impl Fn(&Array2<f64>) -> f64,
+) -> Array2<f64> {
+    let eps = 1e-6;
+    let mut grad = Array2::zeros(x.raw_dim());
+    for (idx, g) in grad.indexed_iter_mut() {
+        let mut plus = x.clone();
+        plus[idx] += eps;
+        let mut minus = x.clone();
+        minus[idx] -= eps;
+        *g = (f(&plus) - f(&minus)) / (2.0 * eps);
+    }
+    grad
+}
+
+/// A temp-file path unique to this test process and `name`.
+pub fn temp_path(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir()
+        .join(format!("nn-test-{}-{name}.json", std::process::id()))
+}
