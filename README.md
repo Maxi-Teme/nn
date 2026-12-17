@@ -6,7 +6,9 @@ the book *Neural Networks from Scratch* by Harrison Kinsley (sentdex) and
 Daniel Kukieła. It is growing step by step into a library for learning how
 modern models work from the ground up; see [ROADMAP.md](ROADMAP.md).
 
-Pure Rust: no BLAS or other system libraries needed.
+Pure Rust: no BLAS or other system libraries needed. On macOS, add
+`--features accelerate` to any `cargo` command to run matrix products on
+Apple's Accelerate framework, which is much faster on Apple Silicon.
 
 ## What's in it
 
@@ -20,7 +22,10 @@ Pure Rust: no BLAS or other system libraries needed.
   forward-only: autograd derives their gradients
 - Losses: categorical cross-entropy, and softmax combined with
   categorical cross-entropy (`Loss::new_scce`, faster and more stable)
-- Optimizer: SGD
+- Optimizers: SGD (with optional momentum), Adam and AdamW; gradient
+  clipping
+- Learning-rate schedules: constant, step decay, warmup plus cosine decay
+- Mini-batch iteration (`data::batches`)
 - Save and load models as JSON
 - Helpers: one-hot encoding, spiral test data
 
@@ -72,6 +77,7 @@ assert_eq!(*w.grad().unwrap(), array![[12.0, 16.0]]); // 2 * 2 * x
 
 ```sh
 cargo run --example autograd_basics        # autograd step by step
+cargo run --release --example optimizers   # SGD vs. momentum vs. Adam
 cargo run --release --example nnfs         # spiral data with Sequential
 cargo run --release --example nnfs_manual  # same network, gradients by hand
 cargo run --release --example mnist        # needs the data below

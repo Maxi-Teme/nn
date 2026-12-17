@@ -184,6 +184,14 @@ impl Tensor {
         *self.0.grad.borrow_mut() = None;
     }
 
+    /// Multiplies the gradient by `factor`, if there is one. Used by
+    /// gradient clipping.
+    pub fn scale_grad(&self, factor: f64) {
+        if let Some(grad) = self.0.grad.borrow_mut().as_mut() {
+            *grad *= factor;
+        }
+    }
+
     /// A constant with a copy of the current value, cut off from the graph.
     pub fn detach(&self) -> Self {
         Self::new(self.value().clone())

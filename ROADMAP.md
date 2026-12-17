@@ -38,7 +38,7 @@ early. The generative model follows as its own branch.
 
 ## Steps
 
-### 1. Autograd ✅ (this PR)
+### 1. Autograd ✅
 
 A reverse-mode automatic differentiation engine on 2-D tensors
 (`src/autograd/`). Every operation knows its forward value and its local
@@ -48,12 +48,16 @@ differences tests every rule.
 
 Example: `cargo run --example autograd_basics`.
 
-### 2. Optimizers and training loop
+### 2. Optimizers and training loop ✅
 
-Adam (and SGD with momentum), mini-batch iteration, learning-rate
-schedules (warmup, cosine decay), gradient clipping. These make the larger
-models of steps 3 and 4 trainable in reasonable time. Optional Apple
-Accelerate backend for fast matrix products on Apple Silicon.
+Adam and AdamW, SGD with momentum (`src/optimizer.rs`), mini-batch
+iteration (`src/data.rs`), learning-rate schedules with warmup and cosine
+decay (`src/schedule.rs`), gradient clipping. These make the larger models
+of steps 3 and 4 trainable in reasonable time. Optional Apple Accelerate
+backend for fast matrix products on Apple Silicon
+(`--features accelerate`).
+
+Example: `cargo run --release --example optimizers`.
 
 ### 3. Tokenizer and embeddings
 
