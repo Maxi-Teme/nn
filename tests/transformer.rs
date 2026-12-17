@@ -49,7 +49,7 @@ fn attention_gradients_match_numeric() {
     let mut params = attention.params();
     params.push(x.clone());
     let error = check_gradients(&params, || {
-        weighted_sum(&attention.forward(&x, 3, true), &w)
+        weighted_sum(&attention.forward(&x, &[3, 3], true), &w)
     });
     assert!(error < 1e-6, "relative gradient error {error}");
 }
@@ -61,12 +61,13 @@ fn causal_attention_does_not_look_ahead_or_across_sequences() {
     let attention = MultiHeadAttention::new(8, 2);
     let x = random(8, 8, -1.0, 1.0); // two sequences of 4
     let before =
-        no_grad(|| attention.forward(&Tensor::new(x.clone()), 4, true));
+        no_grad(|| attention.forward(&Tensor::new(x.clone()), &[4, 4], true));
 
     // Change the last position of the first sequence.
     let mut changed = x.clone();
     changed.row_mut(3).fill(9.0);
-    let after = no_grad(|| attention.forward(&Tensor::new(changed), 4, true));
+    let after =
+        no_grad(|| attention.forward(&Tensor::new(changed), &[4, 4], true));
 
     let (before, after) = (before.value(), after.value());
     for row in 0..8 {
@@ -84,7 +85,7 @@ fn transformer_block_gradients_match_numeric() {
     let mut params = block.params();
     params.push(x.clone());
     let error = check_gradients(&params, || {
-        weighted_sum(&block.forward(&x, 2, true), &w)
+        weighted_sum(&block.forward(&x, &[2, 2], true), &w)
     });
     assert!(error < 1e-6, "relative gradient error {error}");
 }

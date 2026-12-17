@@ -13,25 +13,27 @@ set -eu
 dir="data/corpus/maths"
 mkdir -p "$dir"
 
-# id  title
+# The examples download the same books when run without a corpus path;
+# keep this list in step with DEFAULT_BOOKS in examples/common/mod.rs.
+# id  file name
 books="
-39713 Poincare - The Foundations of Science
-57359 Venn - The Logic of Chance
-18440 Jevons - Logic, Deductive and Inductive
-16449 Conant - The Number Concept
-22599 Smith and Karpinski - The Hindu-Arabic Numerals
-26481 Cutler - The Romance of Mathematics
-201 Abbott - Flatland
+39713 poincare-foundations-of-science
+57359 venn-logic-of-chance
+18440 jevons-logic-deductive-and-inductive
+16449 conant-number-concept
+22599 smith-karpinski-hindu-arabic-numerals
+26481 cutler-romance-of-mathematics
+201 abbott-flatland
 "
 
-echo "$books" | while read -r id title; do
+echo "$books" | while read -r id name; do
     [ -z "$id" ] && continue
-    file="$dir/pg$id.txt"
+    file="$dir/$name.txt"
     if [ -s "$file" ]; then
-        echo "have   $title"
+        echo "have   $name"
         continue
     fi
-    echo "fetch  $title"
+    echo "fetch  $name"
     curl --fail --location --silent --show-error \
         --output "$file" "https://www.gutenberg.org/ebooks/$id.txt.utf-8"
     # Be polite to Gutenberg's servers.

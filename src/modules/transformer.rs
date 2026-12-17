@@ -66,11 +66,17 @@ impl TransformerBlock {
         }
     }
 
-    /// `x` is `(batch * seq_len) x dim`; returns the same shape.
-    pub fn forward(&self, x: &Tensor, seq_len: usize, causal: bool) -> Tensor {
+    /// `x` holds the sequences as stacked rows, `lengths[i]` rows for
+    /// sequence `i` (see [`MultiHeadAttention`]). Returns the same shape.
+    pub fn forward(
+        &self,
+        x: &Tensor,
+        lengths: &[usize],
+        causal: bool,
+    ) -> Tensor {
         let attended =
             self.attention
-                .forward(&self.norm_1.forward(x), seq_len, causal);
+                .forward(&self.norm_1.forward(x), lengths, causal);
         let x = x.add(&attended);
         let computed = self.feed_forward.forward(&self.norm_2.forward(&x));
         x.add(&computed)

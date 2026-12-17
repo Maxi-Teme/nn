@@ -1,0 +1,23 @@
+name: Accelerate (macOS)
+
+# The Apple Accelerate backend only builds on macOS. GitHub's macOS runners
+# are free for public repositories but often have long queues, so this job
+# does not run on every push: start it by hand under Actions > "Accelerate
+# (macOS)" > Run workflow, e.g. after changing Cargo.toml or the
+# `accelerate` feature.
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  accelerate:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --features accelerate

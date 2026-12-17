@@ -13,8 +13,9 @@ Two rules shape every step:
   can be swapped for a faster library.
 - **Each step is usable.** Every step ends with a runnable example.
 
-The example corpus is mathematical prose: Henri Poincaré's *The
-Foundations of Science* (Project Gutenberg #39713, public domain). Nothing
+The example corpus is mathematical prose: seven public-domain books from
+Project Gutenberg, among them Henri Poincaré's *The Foundations of
+Science*, Venn's *The Logic of Chance* and *Flatland* (about 4 MB). Nothing
 in the library is specific to it: every example takes a path to any text
 file or folder of text files, so you can point it at your own books.
 
@@ -81,12 +82,17 @@ corpus that writes text in its style.
 
 Example: `cargo run --release --example char_transformer [corpus]`.
 
-### 5. Retrieval encoder
+### 5. Retrieval encoder ✅
 
-A transformer encoder trained contrastively on raw text: a sentence and
-its surrounding passage are a positive pair, other passages in the batch
-are negatives. Plus a vector index (exact nearest neighbours first). Ask a
-question, get the passages that answer it.
+A transformer encoder (`src/retrieval/`) trained contrastively on raw
+text with the inverse cloze task: a sentence taken out of a passage must
+find that passage, and the other passages in the batch are the negatives.
+Passages are cut from the corpus with their source (`text::split_passages`)
+and stored as vectors in an exact nearest-neighbour index. BM25 keyword
+search runs alongside as the baseline to beat. Ask a question, get the
+passages that answer it, with the book they come from.
+
+Example: `cargo run --release --example retrieval [corpus]`.
 
 ### 6. Reader
 

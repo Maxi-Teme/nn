@@ -33,6 +33,9 @@ Apple's Accelerate framework, which is much faster on Apple Silicon.
 - Transformer modules: `LayerNorm`, `MultiHeadAttention` (causal or
   not), `FeedForward`, `TransformerBlock`
 - `TransformerLm`: a small GPT-style language model with sampling
+- Retrieval: passages with sources, a `TextEncoder` trained on raw text
+  with the inverse cloze task and a contrastive loss, an exact vector
+  index, and BM25 keyword search as a baseline
 - Save and load models as JSON
 - Helpers: one-hot encoding, spiral test data
 
@@ -87,6 +90,7 @@ cargo run --example autograd_basics        # autograd step by step
 cargo run --release --example optimizers   # SGD vs. momentum vs. Adam
 cargo run --release --example embeddings [corpus]  # BPE + word2vec
 cargo run --release --example char_transformer [corpus]  # tiny GPT
+cargo run --release --example retrieval [corpus]  # ask the books questions
 cargo run --release --example nnfs         # spiral data with Sequential
 cargo run --release --example nnfs_manual  # same network, gradients by hand
 cargo run --release --example mnist        # needs the data below
@@ -97,12 +101,12 @@ The `mnist` example expects the four uncompressed MNIST files
 `t10k-images.idx3-ubyte`, `t10k-labels.idx1-ubyte`) in `data/mnist/`.
 
 The corpus examples take a text file or a folder of `.txt` files. Without
-one, they download Henri Poincaré's *The Foundations of Science* (public
-domain, Project Gutenberg #39713, about 1 MB) to `data/corpus/`.
-`sh scripts/download_maths_corpus.sh` fetches seven public-domain maths
-books (about 4 MB) to `data/corpus/maths/`.
+one, they download seven public-domain maths books from Project Gutenberg
+(about 4 MB, Poincaré, Venn, Jevons, Flatland and others) to
+`data/corpus/maths/`; `sh scripts/download_maths_corpus.sh` does the same
+by hand.
 
-Both examples take `--option value` flags for model size and training
+The examples take `--option value` flags for model size and training
 length; pass an unknown one (e.g. `--help x`) to list them. For example, a
 larger language model on BPE tokens:
 
