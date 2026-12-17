@@ -260,6 +260,7 @@ dependencies = [
  "ndarray 0.17.2",
  "ndarray-rand",
  "ndarray-stats",
+ "rayon",
  "serde",
  "serde_json",
 ]

@@ -72,11 +72,34 @@ impl MultiHeadAttention {
     /// `x` holds the sequences as stacked rows, `lengths[i]` rows for
     /// sequence `i`. Returns the same shape.
     ///
+    /// The attention itself is one fused operation,
+    /// [`Tensor::attention`], which runs the (sequence, head) pairs on all
+    /// cores; [`forward_unfused`](Self::forward_unfused) spells out the
+    /// same computation step by step.
+    ///
     /// # Panics
     ///
     /// Panics if `lengths` does not add up to the number of rows or holds a
     /// zero.
     pub fn forward(
+        &self,
+        x: &Tensor,
+        lengths: &[usize],
+        causal: bool,
+    ) -> Tensor {
+        let q = self.query.forward(x);
+        let k = self.key.forward(x);
+        let v = self.value.forward(x);
+        let heads =
+            Tensor::attention(&q, &k, &v, lengths, self.n_heads, causal);
+        self.output.forward(&heads)
+    }
+
+    /// The same as [`forward`](Self::forward), built from basic autograd
+    /// operations: one slice, matrix product and softmax per sequence and
+    /// head. It is the readable version of the computation, and the tests
+    /// check the fused [`Tensor::attention`] against it. About 3x slower.
+    pub fn forward_unfused(
         &self,
         x: &Tensor,
         lengths: &[usize],

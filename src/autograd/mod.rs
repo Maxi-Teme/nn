@@ -29,9 +29,12 @@
 //! - [`Tensor`] (in `tensor.rs`): the graph node and the backward walk.
 //! - `ops.rs`: every operation with its forward and backward formula. This
 //!   is where the calculus lives.
+//! - `fused.rs`: whole layers (dense, layer norm, attention) as single
+//!   operations with hand-written backward rules, for speed.
 //! - [`check_gradients`] (in `gradcheck.rs`): compares autograd against
 //!   finite differences, the standard way to test a backward formula.
 
+mod fused;
 mod gradcheck;
 mod ops;
 mod tensor;

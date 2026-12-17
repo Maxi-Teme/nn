@@ -19,8 +19,11 @@ use crate::autograd::Tensor;
 /// keeps each layer's input in a predictable range. `gamma` and `beta`
 /// let the model undo the normalization where that helps.
 ///
-/// It is built from existing autograd operations, so there is no backward
-/// rule to write: autograd differentiates through the mean and variance.
+/// [`forward`](Self::forward) is one fused operation with a hand-written
+/// backward rule ([`Tensor::layer_norm`]);
+/// [`forward_unfused`](Self::forward_unfused) builds the same thing from
+/// basic operations and lets autograd differentiate through the mean and
+/// variance.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LayerNorm {
     /// `1 x dim`, starts at 1.
@@ -40,6 +43,12 @@ impl LayerNorm {
     }
 
     pub fn forward(&self, x: &Tensor) -> Tensor {
+        x.layer_norm(&self.gamma, &self.beta, self.eps)
+    }
+
+    /// The same as [`forward`](Self::forward) from basic operations: eight
+    /// graph nodes instead of one. The readable reference for the tests.
+    pub fn forward_unfused(&self, x: &Tensor) -> Tensor {
         let mean = x.mean_rows(); // n x 1
         let centered = x.sub(&mean); // broadcast over columns
         let variance = centered.powf(2.0).mean_rows(); // n x 1

@@ -109,6 +109,14 @@ question, and must be found in the other. The example chains it with step
 Example: `cargo run --release --example reader` (after the retrieval
 example).
 
+### Speed ✅
+
+Tensors in `f32` (`f64` behind a feature, for gradient checks), fused
+operations for dense layers, layer norm and attention with hand-written
+backward rules (`src/autograd/fused.rs`), and multi-core execution with
+rayon. On a 4-core x86 machine a training step got 3 to 4 times faster
+(`cargo run --release --example benchmark`).
+
 ### Generative branch: a small GPT
 
 A decoder-only transformer (step 4 scaled up) pretrained on general public

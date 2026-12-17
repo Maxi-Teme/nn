@@ -112,7 +112,8 @@ impl Dense {
     }
 
     pub fn forward(&self, inputs: &Tensor) -> Tensor {
-        inputs.matmul(&self.weights).add(&self.biases)
+        // `inputs · weights + biases` as one fused operation.
+        inputs.linear(&self.weights, &self.biases)
     }
 
     pub fn params(&self) -> Vec<Tensor> {

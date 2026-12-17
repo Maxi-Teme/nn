@@ -14,17 +14,19 @@ pub fn relu_grad(
 }
 
 pub fn softmax(inputs: &Array2<Float>) -> Array2<Float> {
-    let mut result = Array2::<Float>::zeros(inputs.raw_dim());
-
-    Zip::from(result.axis_iter_mut(Axis(0)))
-        .and(inputs.axis_iter(Axis(0)))
-        .for_each(|mut result, row| {
-            let max = row.fold(Float::NEG_INFINITY, |acc, x| x.max(acc));
-            let exps = row.map(|x| (x - max).exp());
-
-            result.assign(&(&exps / exps.sum()));
-        });
-
+    let mut result = inputs.to_owned();
+    let row_softmax = |mut row: ndarray::ArrayViewMut1<Float>| {
+        let max = row.fold(Float::NEG_INFINITY, |acc, &x| x.max(acc));
+        row.mapv_inplace(|x| (x - max).exp());
+        let sum = row.sum();
+        row /= sum;
+    };
+    // Rows are independent: large inputs use all cores.
+    if result.len() >= 1 << 15 {
+        Zip::from(result.rows_mut()).par_for_each(row_softmax);
+    } else {
+        Zip::from(result.rows_mut()).for_each(row_softmax);
+    }
     result
 }
 
