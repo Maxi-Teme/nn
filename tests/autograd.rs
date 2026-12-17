@@ -294,3 +294,51 @@ fn gather_rows_gradient_adds_repeated_lookups() {
 fn gather_rows_checks_indices() {
     param(2, 2).gather_rows(&[2]);
 }
+
+#[test]
+fn slice_and_concat() {
+    let a = param(4, 5);
+    let b = param(4, 2);
+    check(&[a.clone()], || weighted_sum(&a.slice(1..3, 2..5)));
+    check(&[a.clone()], || weighted_sum(&a.slice_rows(0..2)));
+    check(&[a.clone()], || weighted_sum(&a.slice_cols(3..4)));
+    check(&[a.clone(), b.clone()], || {
+        weighted_sum(&Tensor::concat_cols(&[a.clone(), b.clone(), a.clone()]))
+    });
+    check(&[a.clone()], || {
+        weighted_sum(&Tensor::concat_rows(&[a.slice_rows(2..4), a.clone()]))
+    });
+}
+
+#[test]
+fn concat_undoes_slice() {
+    let a = Tensor::new(random(3, 4, -1.0, 1.0));
+    let joined = Tensor::concat_cols(&[a.slice_cols(0..1), a.slice_cols(1..4)]);
+    assert_eq!(*joined.value(), *a.value());
+}
+
+#[test]
+fn cross_entropy_matches_log_softmax_version() {
+    let logits = param(4, 3);
+    let targets = [0, 2, 1, 2];
+    check(&[logits.clone()], || logits.cross_entropy(&targets));
+
+    let one_hot = Array2::from_shape_fn((4, 3), |(i, j)| {
+        f64::from(u8::from(targets[i] == j))
+    });
+    let composed = logits
+        .log_softmax()
+        .mul(&Tensor::new(one_hot))
+        .sum()
+        .scale(-0.25);
+    assert!(
+        (logits.cross_entropy(&targets).item() - composed.item()).abs() < 1e-12
+    );
+}
+
+#[test]
+fn cross_entropy_is_stable_for_large_logits() {
+    let logits = Tensor::new(array![[1000.0, -1000.0]]);
+    assert!(logits.cross_entropy(&[0]).item().abs() < 1e-12);
+    assert!((logits.cross_entropy(&[1]).item() - 2000.0).abs() < 1e-9);
+}
