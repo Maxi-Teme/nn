@@ -45,9 +45,11 @@
 mod bm25;
 mod encoder;
 mod index;
+mod retriever;
 mod training;
 
 pub use bm25::{Bm25, words};
 pub use encoder::{TextEncoder, TextEncoderConfig};
 pub use index::VectorIndex;
+pub use retriever::Retriever;
 pub use training::{contrastive_loss, ict_batch, recall_at_k};

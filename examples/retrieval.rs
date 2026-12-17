@@ -28,21 +28,19 @@
 
 mod common;
 
-use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, Write};
 use std::time::Instant;
 
 use ndarray_rand::rand::SeedableRng;
 use ndarray_rand::rand::rngs::StdRng;
 use ndarray_rand::rand::seq::SliceRandom;
 use nn::retrieval::{
-    Bm25, TextEncoder, TextEncoderConfig, VectorIndex, contrastive_loss,
+    Bm25, Retriever, TextEncoder, TextEncoderConfig, contrastive_loss,
     ict_batch, recall_at_k,
 };
 use nn::schedule::Schedule;
 use nn::text::{Bpe, Passage, load_documents, split_passages, split_sentences};
 use nn::{NNError, Optimizer};
-use serde::{Deserialize, Serialize};
 
 const QUESTIONS: &str = "Is Euclidean geometry true?|\
 How did the Hindus write the number zero?|\
@@ -54,14 +52,6 @@ Why do we believe in induction?";
 /// Sentences shorter than this many tokens make poor queries and are
 /// joined to the next one.
 const MIN_SENTENCE_TOKENS: usize = 6;
-
-#[derive(Serialize, Deserialize)]
-struct Checkpoint {
-    tokenizer: Bpe,
-    encoder: TextEncoder,
-    passages: Vec<Passage>,
-    index: VectorIndex,
-}
 
 fn main() -> Result<(), NNError> {
     let mut args = common::Args::parse();
@@ -86,8 +76,7 @@ fn main() -> Result<(), NNError> {
 
     let checkpoint = match load_path {
         Some(path) => {
-            let checkpoint: Checkpoint =
-                serde_json::from_reader(BufReader::new(File::open(&path)?))?;
+            let checkpoint = Retriever::load(&path)?;
             println!("loaded {path}: {} passages", checkpoint.passages.len());
             checkpoint
         }
@@ -109,10 +98,7 @@ fn main() -> Result<(), NNError> {
             if let Some(dir) = std::path::Path::new(&save_path).parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            serde_json::to_writer(
-                BufWriter::new(File::create(&save_path)?),
-                &checkpoint,
-            )?;
+            checkpoint.save(&save_path)?;
             println!("saved {save_path}");
             checkpoint
         }
@@ -148,10 +134,8 @@ fn main() -> Result<(), NNError> {
 }
 
 /// Prints the top passages for `question` from the encoder and from BM25.
-fn answer(checkpoint: &Checkpoint, bm25: &Bm25, question: &str, top: usize) {
-    let tokens = checkpoint.tokenizer.encode(question);
-    let query = checkpoint.encoder.encode(&[tokens], 1);
-    let dense = checkpoint.index.search(query.row(0), top);
+fn answer(checkpoint: &Retriever, bm25: &Bm25, question: &str, top: usize) {
+    let dense = checkpoint.search(question, top);
     let keyword = bm25.search(question, top);
 
     println!("\n=== {question}");
@@ -185,7 +169,7 @@ struct TrainSettings {
     passage_chars: usize,
 }
 
-fn train(s: &TrainSettings) -> Result<Checkpoint, NNError> {
+fn train(s: &TrainSettings) -> Result<Retriever, NNError> {
     // --- 1. Passages ---------------------------------------------------
     let documents = load_documents(&s.corpus)?;
     let passages: Vec<Passage> = documents
@@ -358,19 +342,11 @@ fn train(s: &TrainSettings) -> Result<Checkpoint, NNError> {
 
     // --- 4. Index ------------------------------------------------------
     let start = Instant::now();
-    let passage_tokens: Vec<Vec<usize>> =
-        passages.iter().map(|p| tokenizer.encode(&p.text)).collect();
-    let index = VectorIndex::new(encoder.encode(&passage_tokens, 64));
+    let retriever = Retriever::build(tokenizer, encoder, passages);
     println!(
         "\nindexed {} passages ({:.0} s)",
-        index.len(),
+        retriever.index.len(),
         start.elapsed().as_secs_f64()
     );
-
-    Ok(Checkpoint {
-        tokenizer,
-        encoder,
-        passages,
-        index,
-    })
+    Ok(retriever)
 }

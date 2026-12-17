@@ -36,6 +36,10 @@ Apple's Accelerate framework, which is much faster on Apple Silicon.
 - Retrieval: passages with sources, a `TextEncoder` trained on raw text
   with the inverse cloze task and a contrastive loss, an exact vector
   index, and BM25 keyword search as a baseline
+- Reader: marks the answer span inside a passage, trained on raw text
+  with recurring span selection (mask a phrase, find it in the
+  neighbouring passage); `Retriever` and `Reader` chain into extractive
+  question answering
 - Save and load models as JSON
 - Helpers: one-hot encoding, spiral test data
 
@@ -91,6 +95,7 @@ cargo run --release --example optimizers   # SGD vs. momentum vs. Adam
 cargo run --release --example embeddings [corpus]  # BPE + word2vec
 cargo run --release --example char_transformer [corpus]  # tiny GPT
 cargo run --release --example retrieval [corpus]  # ask the books questions
+cargo run --release --example reader       # answer spans; after retrieval
 cargo run --release --example nnfs         # spiral data with Sequential
 cargo run --release --example nnfs_manual  # same network, gradients by hand
 cargo run --release --example mnist        # needs the data below
