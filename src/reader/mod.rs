@@ -33,12 +33,22 @@
 //! against the other passage, which is the same skill as answering a
 //! question. See [`recurring_span_examples`].
 //!
+//! # Rules for answers
+//!
+//! An answer starts and ends on word boundaries ([`WordBoundaries`]):
+//! positions inside a word get a score of `-inf`, in training and at
+//! inference, so the reader never answers "ry" out of "Aryans". At
+//! inference, a span made only of words from the question is skipped: the
+//! answer to "What is Flatland?" is not "Flatland".
+//!
 //! A real question has no masked phrase, so at inference a `[MASK]` is
 //! appended to it, as Splinter does: it stands for "the thing being asked
 //! for".
 
 mod model;
 mod spans;
+mod words;
 
 pub use model::{Reader, ReaderConfig, SpanAnswer};
 pub use spans::{SpanExample, SpanSettings, recurring_span_examples};
+pub use words::WordBoundaries;

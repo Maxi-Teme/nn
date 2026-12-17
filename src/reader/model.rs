@@ -8,13 +8,12 @@ use crate::autograd::{Tensor, no_grad};
 use crate::retrieval::{TextEncoder, TextEncoderConfig};
 use crate::{Dense, NNError};
 
-use super::SpanExample;
+use super::{SpanExample, WordBoundaries};
+use crate::retrieval::words;
+use crate::text::Bpe;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReaderConfig {
-    /// Size of the tokenizer's vocabulary. The reader adds two special
-    /// tokens after it: `[SEP]` and `[MASK]`.
-    pub vocab_size: usize,
     /// Questions are cut to this many tokens.
     pub max_question: usize,
     /// Longest input (question, `[SEP]` and passage) in tokens. Passages
@@ -35,6 +34,11 @@ pub struct Reader {
     pub start: Dense,
     /// `dim -> 1`: the end score of every token.
     pub end: Dense,
+    /// Where answers may start and end.
+    pub words: WordBoundaries,
+    /// The tokenizer's vocabulary size. The reader adds two special tokens
+    /// after it: `[SEP]` and `[MASK]`.
+    pub vocab_size: usize,
 }
 
 /// The best span the reader found in one passage.
@@ -50,9 +54,11 @@ pub struct SpanAnswer {
 }
 
 impl Reader {
-    pub fn new(config: ReaderConfig) -> Self {
+    /// A new reader for text tokenized with `tokenizer`.
+    pub fn new(config: ReaderConfig, tokenizer: &Bpe) -> Self {
+        let vocab_size = tokenizer.vocab_size();
         let encoder = TextEncoder::new(TextEncoderConfig {
-            vocab_size: config.vocab_size + 2,
+            vocab_size: vocab_size + 2,
             max_len: config.max_len,
             dim: config.dim,
             n_heads: config.n_heads,
@@ -62,18 +68,20 @@ impl Reader {
             start: Dense::new(config.dim, 1),
             end: Dense::new(config.dim, 1),
             encoder,
+            words: WordBoundaries::new(tokenizer),
+            vocab_size,
             config,
         }
     }
 
     /// Separates question and passage.
     pub fn sep_token(&self) -> usize {
-        self.config.vocab_size
+        self.vocab_size
     }
 
     /// Stands for the phrase being asked for.
     pub fn mask_token(&self) -> usize {
-        self.config.vocab_size + 1
+        self.vocab_size + 1
     }
 
     pub fn params(&self) -> Vec<Tensor> {
@@ -107,9 +115,9 @@ impl Reader {
         (input, offset)
     }
 
-    /// Start and end scores for every input, as `1 x len` rows, with
-    /// positions outside the passage set to `-inf` so they can never be
-    /// chosen.
+    /// Start and end scores for every input, as `1 x len` rows. Positions
+    /// outside the passage, and inside words (see [`WordBoundaries`]), are
+    /// set to `-inf` so they can never be chosen.
     fn scores(&self, inputs: &[(Vec<usize>, usize)]) -> Vec<(Tensor, Tensor)> {
         let sequences: Vec<Vec<usize>> =
             inputs.iter().map(|(s, _)| s.clone()).collect();
@@ -120,15 +128,29 @@ impl Reader {
 
         let mut out = Vec::with_capacity(inputs.len());
         let mut row = 0;
-        for (&len, (_, offset)) in lengths.iter().zip(inputs) {
-            let mask = Tensor::new(ndarray::Array2::from_shape_fn(
-                (1, len),
-                |(_, j)| {
-                    if j < *offset { f64::NEG_INFINITY } else { 0.0 }
-                },
-            ));
-            let start_row = start.slice_rows(row..row + len).t().add(&mask);
-            let end_row = end.slice_rows(row..row + len).t().add(&mask);
+        for (&len, (input, offset)) in lengths.iter().zip(inputs) {
+            let passage = &input[*offset..len];
+            // 0 where allowed, -inf elsewhere: added to the scores.
+            let mask = |allowed: Vec<bool>| {
+                Tensor::new(ndarray::Array2::from_shape_fn(
+                    (1, len),
+                    |(_, j)| {
+                        if j >= *offset && allowed[j - offset] {
+                            0.0
+                        } else {
+                            f64::NEG_INFINITY
+                        }
+                    },
+                ))
+            };
+            let start_row = start
+                .slice_rows(row..row + len)
+                .t()
+                .add(&mask(self.words.starts(passage)));
+            let end_row = end
+                .slice_rows(row..row + len)
+                .t()
+                .add(&mask(self.words.ends(passage)));
             out.push((start_row, end_row));
             row += len;
         }
@@ -139,7 +161,8 @@ impl Reader {
     ///
     /// # Panics
     ///
-    /// Panics if an answer does not fit in the input after cutting.
+    /// Panics if an answer does not fit in the input after cutting, or
+    /// does not start and end on word boundaries.
     pub fn loss(&self, examples: &[SpanExample]) -> Tensor {
         let inputs: Vec<(Vec<usize>, usize)> = examples
             .iter()
@@ -153,6 +176,12 @@ impl Reader {
         {
             let (s, e) = (offset + example.start, offset + example.end);
             assert!(e < input.len(), "answer cut off; check max_len");
+            let passage = &input[*offset..];
+            assert!(
+                self.words.starts(passage)[example.start]
+                    && self.words.ends(passage)[example.end],
+                "answer does not start and end on word boundaries"
+            );
             total = total
                 .add(&start.cross_entropy(&[s]))
                 .add(&end.cross_entropy(&[e]));
@@ -160,29 +189,52 @@ impl Reader {
         total.scale(1.0 / (2 * examples.len()) as f64)
     }
 
-    /// The best span of at most `max_answer` tokens in `passage` for
-    /// `question` (a `[MASK]` is appended to it). Positions are in the
-    /// passage's tokens; a passage longer than fits is only searched in
-    /// its first part.
+    /// The best answer to `question` in `passage`: a span of at most
+    /// `max_answer` tokens, on word boundaries, with at least one word
+    /// that is not in the question. A `[MASK]` is appended to the
+    /// question. Positions are in the passage's tokens; a passage longer
+    /// than fits is only searched in its first part. `tokenizer` is the
+    /// one the reader was made for; it turns tokens back into words.
     pub fn answer(
         &self,
         question: &[usize],
         passage: &[usize],
         max_answer: usize,
+        tokenizer: &Bpe,
     ) -> Option<SpanAnswer> {
+        let question_words = words(&tokenizer.decode(question));
         let mut question = question.to_vec();
         question.truncate(self.config.max_question.saturating_sub(1));
         question.push(self.mask_token());
-        self.best_span(&question, passage, max_answer)
+        self.search(&question, passage, max_answer, |span| {
+            // Skip spans without a word, or with only question words:
+            // repeating the question is never the answer.
+            words(&tokenizer.decode(span))
+                .iter()
+                .any(|w| !question_words.contains(w))
+        })
     }
 
-    /// Like [`answer`](Self::answer) for a question that already contains
-    /// its `[MASK]`, such as a training example.
+    /// The best span on word boundaries for a question that already
+    /// contains its `[MASK]`, such as a training example. Unlike
+    /// [`answer`](Self::answer), spans are not filtered by their words.
     pub fn best_span(
         &self,
         question: &[usize],
         passage: &[usize],
         max_answer: usize,
+    ) -> Option<SpanAnswer> {
+        self.search(question, passage, max_answer, |_| true)
+    }
+
+    /// Tries every span `start..=end` of at most `max_answer` tokens and
+    /// keeps the best-scoring one that `keep` accepts: O(len · max_answer).
+    fn search(
+        &self,
+        question: &[usize],
+        passage: &[usize],
+        max_answer: usize,
+        keep: impl Fn(&[usize]) -> bool,
     ) -> Option<SpanAnswer> {
         if passage.is_empty() {
             return None;
@@ -196,8 +248,12 @@ impl Reader {
         let mut best: Option<SpanAnswer> = None;
         for s in offset..len {
             for e in s..len.min(s + max_answer) {
+                // -inf marks positions inside words.
                 let score = start[(0, s)] + end[(0, e)];
-                if best.as_ref().is_none_or(|b| score > b.score) {
+                if score.is_finite()
+                    && best.as_ref().is_none_or(|b| score > b.score)
+                    && keep(&passage[s - offset..=e - offset])
+                {
                     best = Some(SpanAnswer {
                         start: s - offset,
                         end: e - offset,

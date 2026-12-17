@@ -170,7 +170,9 @@ struct TokenClasses {
     word_start: Vec<bool>,
     /// Only letters, spaces, apostrophes and hyphens.
     wordy: Vec<bool>,
-    /// Starts with a letter: continues the word before it.
+    /// Starts with a letter, digit or apostrophe: continues the word
+    /// before it. Matches [`WordBoundaries`](super::WordBoundaries), so
+    /// every phrase found here is a valid reader answer.
     continues: Vec<bool>,
     bpe_vocab: Vec<Vec<u8>>,
 }
@@ -197,7 +199,11 @@ impl TokenClasses {
                 .collect(),
             continues: vocab
                 .iter()
-                .map(|t| t.first().is_some_and(|&b| letter(b) || b == b'\''))
+                .map(|t| {
+                    t.first().is_some_and(|&b| {
+                        letter(b) || b.is_ascii_digit() || b == b'\''
+                    })
+                })
                 .collect(),
             bpe_vocab: vocab,
         }

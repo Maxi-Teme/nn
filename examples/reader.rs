@@ -15,7 +15,9 @@
 //!    and ends.
 //! 3. Answers questions: the retriever (encoder and BM25) finds candidate
 //!    passages, the reader marks the best span in each, and the span with
-//!    the highest score wins, shown with its source.
+//!    the highest score wins, shown with its source. Answers start and
+//!    end on whole words, and an answer made only of words from the
+//!    question is skipped.
 //!
 //! Options (defaults in brackets):
 //!
@@ -102,7 +104,6 @@ fn main() -> Result<(), NNError> {
                 &retriever,
                 &TrainSettings {
                     config: ReaderConfig {
-                        vocab_size: retriever.tokenizer.vocab_size(),
                         max_question,
                         max_len,
                         dim,
@@ -189,6 +190,7 @@ impl Qa<'_> {
                         &question_tokens,
                         &tokens,
                         self.max_answer,
+                        tokenizer,
                     )?;
                     Some((i, tokens, span))
                 })
@@ -232,7 +234,7 @@ struct TrainSettings {
 }
 
 fn train(retriever: &Retriever, s: &TrainSettings) -> Result<Reader, NNError> {
-    let reader = Reader::new(s.config.clone());
+    let reader = Reader::new(s.config.clone(), &retriever.tokenizer);
 
     // --- 1. Recurring spans -------------------------------------------
     // Passages grouped by document, in reading order, so that neighbours
