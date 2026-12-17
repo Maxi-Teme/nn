@@ -16,9 +16,6 @@ use crate::{Layer, Loss, NNError, Optimizer};
 pub struct Sequential {
     layers: Vec<Layer>,
     loss_fn: Loss,
-    /// Model files written before the optimizer existed load with the
-    /// default one.
-    #[serde(default)]
     optimizer: Optimizer,
 }
 
