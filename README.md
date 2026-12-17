@@ -99,6 +99,21 @@ The `mnist` example expects the four uncompressed MNIST files
 The corpus examples take a text file or a folder of `.txt` files. Without
 one, they download Henri Poincaré's *The Foundations of Science* (public
 domain, Project Gutenberg #39713, about 1 MB) to `data/corpus/`.
+`sh scripts/download_maths_corpus.sh` fetches seven public-domain maths
+books (about 4 MB) to `data/corpus/maths/`.
+
+Both examples take `--option value` flags for model size and training
+length; pass an unknown one (e.g. `--help x`) to list them. For example, a
+larger language model on BPE tokens:
+
+```sh
+cargo run --release --features accelerate --example char_transformer \
+    data/corpus/maths --tokenizer bpe --vocab 2000 \
+    --dim 128 --layers 4 --heads 4 --context 128 --steps 2000
+```
+
+It saves a checkpoint at every evaluation; `--load FILE --steps 0` only
+writes text from it.
 
 ## Development
 

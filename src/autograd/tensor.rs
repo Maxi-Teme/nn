@@ -271,8 +271,15 @@ impl Tensor {
             };
             let value = tensor.value();
             // The chain rule for one node.
-            for (input, input_grad) in tensor.0.op.backward(&grad, &value) {
-                input.accumulate_grad(input_grad);
+            for update in tensor.0.op.backward(&grad, &value) {
+                match update.region {
+                    None => update.input.accumulate_grad(update.grad),
+                    Some((rows, cols)) => update.input.accumulate_grad_region(
+                        rows,
+                        cols,
+                        &update.grad,
+                    ),
+                }
             }
         }
     }
@@ -287,6 +294,20 @@ impl Tensor {
             Some(existing) => *existing += &grad,
             None => *slot = Some(grad),
         }
+    }
+
+    /// Adds `grad` to the block `rows x cols` of this tensor's gradient.
+    fn accumulate_grad_region(
+        &self,
+        rows: std::ops::Range<usize>,
+        cols: std::ops::Range<usize>,
+        grad: &Array2<f64>,
+    ) {
+        let shape = self.shape();
+        let mut slot = self.0.grad.borrow_mut();
+        let full = slot.get_or_insert_with(|| Array2::zeros(shape));
+        let mut block = full.slice_mut(ndarray::s![rows, cols]);
+        block += grad;
     }
 
     /// Every tensor that `self` depends on and that requires a gradient,

@@ -1,11 +1,15 @@
 //! Step 3 of the roadmap: a BPE tokenizer and word2vec embeddings, learned
 //! from raw text.
 //!
-//! cargo run --release --example embeddings [corpus]
+//! cargo run --release --example embeddings [corpus] [--option value ...]
 //!
 //! `corpus` is a text file or a folder of `.txt` files. Without it, the
 //! example downloads Poincaré's "The Foundations of Science" (public
 //! domain). Results are saved to data/models/.
+//!
+//! Options (defaults in brackets): --vocab [4000] BPE vocabulary size,
+//! --dim [64] --window [4] --negatives [5] --epochs [5] --lr [0.003]
+//! for word2vec, --query "word,word,..." words to look up.
 
 mod common;
 
@@ -15,26 +19,27 @@ use nn::NNError;
 use nn::text::{Bpe, load_corpus};
 use nn::word2vec::{Word2Vec, Word2VecConfig};
 
-/// Bytes plus merges. Large enough that most common words are one token.
-const VOCAB_SIZE: usize = 4000;
-
 /// Words to look up after training. Words that are not a single token in
 /// the learned vocabulary are skipped.
-const QUERIES: &[&str] = &[
-    " geometry",
-    " triangle",
-    " space",
-    " number",
-    " theorem",
-    " probability",
-    " force",
-    " light",
-    " three",
-    " Newton",
-];
+const QUERIES: &str = "geometry,triangle,space,number,theorem,probability,force,light,three,Newton";
 
 fn main() -> Result<(), NNError> {
-    let path = common::corpus_path();
+    let mut args = common::Args::parse();
+    // Bytes plus merges. 4000 makes most common words one token.
+    let vocab_size = args.get("vocab", 4000);
+    let defaults = Word2VecConfig::default();
+    let config = Word2VecConfig {
+        dim: args.get("dim", defaults.dim),
+        window: args.get("window", defaults.window),
+        negatives: args.get("negatives", defaults.negatives),
+        epochs: args.get("epochs", defaults.epochs),
+        learning_rate: args.get("lr", defaults.learning_rate),
+        ..defaults
+    };
+    let queries: String = args.get("query", QUERIES.to_owned());
+    args.finish();
+
+    let path = args.corpus();
     let text = load_corpus(&path)?;
     println!(
         "corpus: {} ({:.1} MB)",
@@ -44,7 +49,7 @@ fn main() -> Result<(), NNError> {
 
     // --- 1. Tokenizer --------------------------------------------------
     let start = Instant::now();
-    let bpe = Bpe::train(&text, VOCAB_SIZE);
+    let bpe = Bpe::train(&text, vocab_size);
     println!(
         "\ntrained BPE with {} tokens in {:.1} s",
         bpe.vocab_size(),
@@ -80,7 +85,6 @@ fn main() -> Result<(), NNError> {
     );
 
     // --- 2. word2vec ---------------------------------------------------
-    let config = Word2VecConfig::default();
     println!("\ntraining word2vec, {} dimensions:", config.dim);
     let start = Instant::now();
     let model =
@@ -93,8 +97,10 @@ fn main() -> Result<(), NNError> {
         });
 
     println!("\nnearest tokens by cosine similarity:");
-    for query in QUERIES {
-        let Some(id) = bpe.token_id(query) else {
+    for word in queries.split(',') {
+        // Words inside a sentence carry their leading space.
+        let query = format!(" {}", word.trim());
+        let Some(id) = bpe.token_id(&query) else {
             println!("  {query:?} is not a single token, skipped");
             continue;
         };
