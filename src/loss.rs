@@ -1,6 +1,7 @@
 //! Loss functions for [`Sequential`](crate::Sequential), built from
 //! [`Tensor`] operations so autograd differentiates them.
 
+use crate::Float;
 use ndarray::Array2;
 use serde::{Deserialize, Serialize};
 
@@ -8,7 +9,7 @@ use crate::autograd::{Tensor, no_grad};
 use crate::functions::accuracy;
 
 /// Keeps probabilities away from 0 and 1 so that `ln` stays finite.
-const PROBABILITY_EPSILON: f64 = 1e-7;
+const PROBABILITY_EPSILON: Float = 1e-7;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub enum Loss {
@@ -38,7 +39,7 @@ impl Loss {
     /// Cross-entropy is `-sum_i t_i ln p_i` per row: only the log
     /// probability of the true class counts.
     pub fn forward(&self, predictions: &Tensor, targets: &Tensor) -> Tensor {
-        let n = predictions.shape().0 as f64;
+        let n = predictions.shape().0 as Float;
         let log_probabilities = match self {
             Self::CategoricalCrossEntropy => predictions
                 .clamp(PROBABILITY_EPSILON, 1.0 - PROBABILITY_EPSILON)
@@ -53,9 +54,9 @@ impl Loss {
     /// Mean loss as a number, without recording a graph.
     pub fn mean_loss(
         &self,
-        predictions: &Array2<f64>,
-        targets: &Array2<f64>,
-    ) -> f64 {
+        predictions: &Array2<Float>,
+        targets: &Array2<Float>,
+    ) -> Float {
         no_grad(|| {
             self.forward(
                 &Tensor::new(predictions.clone()),
@@ -70,9 +71,9 @@ impl Loss {
     /// probabilities and logits alike.
     pub fn accuracy(
         &self,
-        predictions: &Array2<f64>,
-        targets: &Array2<f64>,
-    ) -> f64 {
+        predictions: &Array2<Float>,
+        targets: &Array2<Float>,
+    ) -> Float {
         accuracy(predictions, targets)
     }
 }

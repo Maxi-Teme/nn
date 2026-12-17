@@ -4,6 +4,7 @@ use ndarray_rand::rand::rngs::StdRng;
 use ndarray_rand::rand::seq::SliceRandom;
 use ndarray_rand::rand::{Rng, SeedableRng};
 use nn::Optimizer;
+use nn::autograd::GRADIENT_TOLERANCE;
 use nn::autograd::check_gradients;
 use nn::reader::{
     Reader, ReaderConfig, SpanExample, SpanSettings, WordBoundaries,
@@ -126,6 +127,12 @@ fn word_boundaries_never_split_a_word() {
 }
 
 #[test]
+// ReLU kinks and f32 rounding make finite differences over a whole
+// network unreliable; this check needs f64.
+#[cfg_attr(
+    not(feature = "f64"),
+    ignore = "needs f64: cargo test --features f64"
+)]
 fn reader_loss_gradients_match_numeric() {
     let reader = tiny_reader(&byte_tokenizer());
     let mask = reader.mask_token();
@@ -145,7 +152,7 @@ fn reader_loss_gradients_match_numeric() {
     ];
     let params = reader.params();
     let error = check_gradients(&params, || reader.loss(&examples));
-    assert!(error < 1e-6, "{error}");
+    assert!(error < GRADIENT_TOLERANCE, "{error}");
 }
 
 #[test]

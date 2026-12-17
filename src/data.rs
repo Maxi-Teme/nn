@@ -9,6 +9,7 @@
 //! One pass over all samples is an *epoch*. Shuffling before every epoch
 //! makes every batch a fresh random mix.
 
+use crate::Float;
 use ndarray::{Array2, Axis};
 use ndarray_rand::rand::seq::SliceRandom;
 
@@ -61,6 +62,6 @@ impl Iterator for Batches {
 }
 
 /// The given rows of `array`, in the given order.
-pub fn select_rows(array: &Array2<f64>, rows: &[usize]) -> Array2<f64> {
+pub fn select_rows(array: &Array2<Float>, rows: &[usize]) -> Array2<Float> {
     array.select(Axis(0), rows)
 }

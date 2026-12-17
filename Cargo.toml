@@ -7,7 +7,7 @@ rust-version = "1.85"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-ndarray = { version = "0.17", features = ["serde"] }
+ndarray = { version = "0.17", features = ["serde", "matrixmultiply-threading", "rayon"] }
 ndarray-rand = "0.16"
 ndarray-stats = "0.7"
 # Only with the `accelerate` feature: routes matrix products to Apple's
@@ -20,6 +20,9 @@ blas-src = { version = "0.14", features = ["accelerate"], optional = true }
 # Without it, ndarray uses its pure-Rust `matrixmultiply` backend, which
 # works everywhere.
 accelerate = ["ndarray/blas", "dep:blas-src"]
+# Tensors in f64 instead of f32: slower, but precise enough for the
+# gradient checks in the tests (`cargo test --features f64`).
+f64 = []
 
 [dev-dependencies]
 mnist_read = "1"

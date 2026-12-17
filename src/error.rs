@@ -1,3 +1,4 @@
+use crate::Float;
 use std::fmt;
 
 /// Everything that can go wrong in this crate.
@@ -18,7 +19,7 @@ pub enum NNError {
     /// An input or label contained NaN or an infinity.
     NonFinite { what: &'static str },
     /// A class label was negative, fractional or not finite.
-    InvalidLabel { index: usize, value: f64 },
+    InvalidLabel { index: usize, value: Float },
     /// A one-hot encoded row had no non-zero entry.
     EmptyOneHotRow { index: usize },
     /// A batch size of zero was requested.

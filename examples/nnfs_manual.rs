@@ -1,6 +1,7 @@
 use ndarray::{Array2, Axis};
 use ndarray_rand::RandomExt;
 use ndarray_rand::rand_distr::Uniform;
+use nn::Float;
 use nn::conversions::one_hot_encode;
 use nn::functions::{
     accuracy, cce_mean, relu, relu_grad, softmax, softmax_and_cce_grad,
@@ -15,23 +16,23 @@ fn main() {
     let hidden_layer_size = 64;
     let n_outputs = 3;
 
-    let mut weights_1 = Array2::<f64>::random(
+    let mut weights_1 = Array2::<Float>::random(
         (n_inputs, hidden_layer_size),
         Uniform::new(-0.1, 0.1).unwrap(),
     );
-    let mut biases_1 = Array2::<f64>::zeros((1, hidden_layer_size));
+    let mut biases_1 = Array2::<Float>::zeros((1, hidden_layer_size));
 
-    let mut weights_2 = Array2::<f64>::random(
+    let mut weights_2 = Array2::<Float>::random(
         (hidden_layer_size, hidden_layer_size),
         Uniform::new(-0.1, 0.1).unwrap(),
     );
-    let mut biases_2 = Array2::<f64>::zeros((1, hidden_layer_size));
+    let mut biases_2 = Array2::<Float>::zeros((1, hidden_layer_size));
 
-    let mut weights_out = Array2::<f64>::random(
+    let mut weights_out = Array2::<Float>::random(
         (hidden_layer_size, n_outputs),
         Uniform::new(-0.1, 0.1).unwrap(),
     );
-    let mut biases_out = Array2::<f64>::zeros((1, n_outputs));
+    let mut biases_out = Array2::<Float>::zeros((1, n_outputs));
 
     let (x, y) = helpers::spiral_data(100, 3);
     let y = one_hot_encode(y).expect("spiral labels are class indices");

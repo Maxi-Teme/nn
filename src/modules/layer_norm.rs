@@ -1,3 +1,4 @@
+use crate::Float;
 use ndarray::Array2;
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +27,7 @@ pub struct LayerNorm {
     pub gamma: Tensor,
     /// `1 x dim`, starts at 0.
     pub beta: Tensor,
-    pub eps: f64,
+    pub eps: Float,
 }
 
 impl LayerNorm {

@@ -25,37 +25,45 @@
 //! }
 //! ```
 
-use std::f64::consts::PI;
+use crate::Float;
+use std::f64::consts::PI as PI_F64;
+
+/// π in the tensor precision.
+const PI: Float = PI_F64 as Float;
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub enum Schedule {
     /// The same rate at every step.
-    Constant { learning_rate: f64 },
+    Constant { learning_rate: Float },
     /// `learning_rate * factor^(step / every)`, rounded down: drops by
     /// `factor` every `every` steps.
     StepDecay {
-        learning_rate: f64,
+        learning_rate: Float,
         every: usize,
-        factor: f64,
+        factor: Float,
     },
     /// Linear warmup from 0 to `peak` over `warmup_steps`, then a half
     /// cosine from `peak` down to `min` at `total_steps`, and `min` after.
     WarmupCosine {
-        peak: f64,
+        peak: Float,
         warmup_steps: usize,
         total_steps: usize,
-        min: f64,
+        min: Float,
     },
 }
 
 impl Schedule {
-    pub fn constant(learning_rate: f64) -> Self {
+    pub fn constant(learning_rate: Float) -> Self {
         Self::Constant { learning_rate }
     }
 
-    pub fn step_decay(learning_rate: f64, every: usize, factor: f64) -> Self {
+    pub fn step_decay(
+        learning_rate: Float,
+        every: usize,
+        factor: Float,
+    ) -> Self {
         assert!(every > 0, "step decay needs every > 0");
         Self::StepDecay {
             learning_rate,
@@ -65,10 +73,10 @@ impl Schedule {
     }
 
     pub fn warmup_cosine(
-        peak: f64,
+        peak: Float,
         warmup_steps: usize,
         total_steps: usize,
-        min: f64,
+        min: Float,
     ) -> Self {
         assert!(
             warmup_steps <= total_steps,
@@ -83,7 +91,7 @@ impl Schedule {
     }
 
     /// The learning rate for step `step` (counting from 0).
-    pub fn at(&self, step: usize) -> f64 {
+    pub fn at(&self, step: usize) -> Float {
         match *self {
             Self::Constant { learning_rate } => learning_rate,
             Self::StepDecay {
@@ -99,14 +107,14 @@ impl Schedule {
             } => {
                 if step < warmup_steps {
                     // (step + 1) so the very first step is not 0.
-                    return peak * (step + 1) as f64 / warmup_steps as f64;
+                    return peak * (step + 1) as Float / warmup_steps as Float;
                 }
                 if step >= total_steps {
                     return min;
                 }
                 // Progress through the decay phase, from 0 to 1.
-                let progress = (step - warmup_steps) as f64
-                    / (total_steps - warmup_steps) as f64;
+                let progress = (step - warmup_steps) as Float
+                    / (total_steps - warmup_steps) as Float;
                 // cos goes from 1 to -1, so this goes from 1 to 0.
                 let cosine = 0.5 * (1.0 + (PI * progress).cos());
                 min + (peak - min) * cosine

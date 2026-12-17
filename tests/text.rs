@@ -1,6 +1,7 @@
 mod common;
 
 use common::temp_path;
+use nn::autograd::GRADIENT_TOLERANCE;
 use nn::autograd::check_gradients;
 use nn::text::{Bpe, clean_text, load_corpus, pre_tokenize};
 use nn::word2vec::{Word2Vec, Word2VecConfig, cosine_similarity};
@@ -114,7 +115,10 @@ fn word2vec_loss_gradients_match_numeric() {
     let error = check_gradients(&model.params(), || {
         model.loss(&[0, 1, 0], &[2, 3, 4], &[5, 1, 2, 2, 3, 0])
     });
-    assert!(error < 1e-7, "relative gradient error {error}");
+    assert!(
+        error < GRADIENT_TOLERANCE,
+        "relative gradient error {error}"
+    );
 }
 
 /// Tokens 0-4 only ever appear next to each other, and so do 5-9. After

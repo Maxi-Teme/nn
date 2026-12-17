@@ -28,6 +28,7 @@
 
 mod common;
 
+use nn::Float;
 use std::io::{BufRead, Write};
 use std::time::Instant;
 
@@ -162,8 +163,8 @@ struct TrainSettings {
     max_len: usize,
     steps: usize,
     batch_size: usize,
-    peak_lr: f64,
-    temperature: f64,
+    peak_lr: Float,
+    temperature: Float,
     eval_every: usize,
     vocab_size: usize,
     passage_chars: usize,
@@ -252,7 +253,7 @@ fn train(s: &TrainSettings) -> Result<Retriever, NNError> {
                 usize::from(ranked.first().is_some_and(|&(j, _)| j == i));
             hits[1] += usize::from(ranked.iter().any(|&(j, _)| j == i));
         }
-        hits.map(|h| h as f64 / eval_queries.len() as f64)
+        hits.map(|h| h as Float / eval_queries.len() as Float)
     };
 
     // --- 3. Encoder ----------------------------------------------------
@@ -276,7 +277,7 @@ fn train(s: &TrainSettings) -> Result<Retriever, NNError> {
         eval_set.len(),
         100.0 * bm25_recall[0],
         100.0 * bm25_recall[1],
-        100.0 / eval_set.len() as f64
+        100.0 / eval_set.len() as Float
     );
 
     let warmup = (s.steps / 10).max(1).min(s.steps.max(1));

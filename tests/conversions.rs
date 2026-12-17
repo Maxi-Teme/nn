@@ -1,4 +1,5 @@
 use ndarray::array;
+use nn::Float;
 use nn::NNError;
 use nn::conversions::{one_hot_decode, one_hot_encode};
 
@@ -29,7 +30,7 @@ fn one_hot_width_depends_on_data() {
 
 #[test]
 fn one_hot_encode_rejects_invalid_labels() {
-    for bad in [-1.0, 0.5, f64::NAN, f64::INFINITY] {
+    for bad in [-1.0, 0.5, Float::NAN, Float::INFINITY] {
         let err = one_hot_encode(array![0.0, bad]).unwrap_err();
         assert!(
             matches!(err, NNError::InvalidLabel { index: 1, .. }),

@@ -18,13 +18,14 @@
 //!
 //! [`Sequential::params`]: crate::Sequential::params
 
+use crate::Float;
 use ndarray::{Array2, Zip};
 use serde::{Deserialize, Serialize};
 
 use crate::autograd::Tensor;
 
 /// Default learning rate of [`Optimizer::default`].
-pub const DEFAULT_LEARNING_RATE: f64 = 0.1;
+pub const DEFAULT_LEARNING_RATE: Float = 0.1;
 
 /// Updates parameters from the gradients computed in the backward pass.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -35,32 +36,32 @@ pub enum Optimizer {
 
 impl Optimizer {
     /// Plain stochastic gradient descent: `p -= lr * g`.
-    pub fn sgd(learning_rate: f64) -> Self {
+    pub fn sgd(learning_rate: Float) -> Self {
         Self::Sgd(Sgd::new(learning_rate, 0.0))
     }
 
     /// SGD with momentum, typically `momentum = 0.9`.
-    pub fn sgd_momentum(learning_rate: f64, momentum: f64) -> Self {
+    pub fn sgd_momentum(learning_rate: Float, momentum: Float) -> Self {
         Self::Sgd(Sgd::new(learning_rate, momentum))
     }
 
     /// Adam with the usual defaults (`beta1 = 0.9`, `beta2 = 0.999`,
     /// `epsilon = 1e-8`, no weight decay). Typical learning rates are
     /// `1e-3` to `3e-4`.
-    pub fn adam(learning_rate: f64) -> Self {
+    pub fn adam(learning_rate: Float) -> Self {
         Self::Adam(Adam::new(learning_rate))
     }
 
     /// Adam with decoupled weight decay (AdamW): every step also shrinks
     /// the parameters by `learning_rate * weight_decay * p`, which keeps
     /// weights small. Typical `weight_decay` is `0.01` to `0.1`.
-    pub fn adam_w(learning_rate: f64, weight_decay: f64) -> Self {
+    pub fn adam_w(learning_rate: Float, weight_decay: Float) -> Self {
         let mut adam = Adam::new(learning_rate);
         adam.weight_decay = weight_decay;
         Self::Adam(adam)
     }
 
-    pub fn learning_rate(&self) -> f64 {
+    pub fn learning_rate(&self) -> Float {
         match self {
             Self::Sgd(sgd) => sgd.learning_rate,
             Self::Adam(adam) => adam.learning_rate,
@@ -70,7 +71,7 @@ impl Optimizer {
     /// Changes the learning rate, for example from a
     /// [`Schedule`](crate::schedule::Schedule) before every step. Keeps the
     /// optimizer's memory.
-    pub fn set_learning_rate(&mut self, learning_rate: f64) {
+    pub fn set_learning_rate(&mut self, learning_rate: Float) {
         match self {
             Self::Sgd(sgd) => sgd.learning_rate = learning_rate,
             Self::Adam(adam) => adam.learning_rate = learning_rate,
@@ -104,16 +105,16 @@ impl Default for Optimizer {
 /// With `momentum = 0` this is `p -= learning_rate * g`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Sgd {
-    pub learning_rate: f64,
-    pub momentum: f64,
+    pub learning_rate: Float,
+    pub momentum: Float,
     /// One velocity per parameter. Not saved: a loaded model starts with
     /// fresh optimizer memory.
     #[serde(skip)]
-    velocities: Vec<Array2<f64>>,
+    velocities: Vec<Array2<Float>>,
 }
 
 impl Sgd {
-    pub fn new(learning_rate: f64, momentum: f64) -> Self {
+    pub fn new(learning_rate: Float, momentum: Float) -> Self {
         Self {
             learning_rate,
             momentum,
@@ -160,22 +161,22 @@ impl Sgd {
 /// step any entry takes.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Adam {
-    pub learning_rate: f64,
-    pub beta1: f64,
-    pub beta2: f64,
-    pub epsilon: f64,
-    pub weight_decay: f64,
+    pub learning_rate: Float,
+    pub beta1: Float,
+    pub beta2: Float,
+    pub epsilon: Float,
+    pub weight_decay: Float,
     /// Steps taken so far, for the bias correction.
     #[serde(skip)]
     t: i32,
     #[serde(skip)]
-    m: Vec<Array2<f64>>,
+    m: Vec<Array2<Float>>,
     #[serde(skip)]
-    v: Vec<Array2<f64>>,
+    v: Vec<Array2<Float>>,
 }
 
 impl Adam {
-    pub fn new(learning_rate: f64) -> Self {
+    pub fn new(learning_rate: Float) -> Self {
         Self {
             learning_rate,
             beta1: 0.9,
@@ -217,7 +218,7 @@ impl Adam {
 
 /// Makes `state` hold one zero array per parameter, shaped like it. Resets
 /// the state if the parameters changed shape (a different model).
-fn ensure_state(state: &mut Vec<Array2<f64>>, params: &[Tensor]) {
+fn ensure_state(state: &mut Vec<Array2<Float>>, params: &[Tensor]) {
     let matches = state.len() == params.len()
         && state.iter().zip(params).all(|(s, p)| s.dim() == p.shape());
     if !matches {
@@ -232,10 +233,12 @@ fn ensure_state(state: &mut Vec<Array2<f64>>, params: &[Tensor]) {
 /// One unlucky batch can produce a huge gradient that throws a model far
 /// off; clipping caps the damage. Common in transformer training with
 /// `max_norm = 1.0`. Call it between `backward` and `step`.
-pub fn clip_grad_norm(params: &[Tensor], max_norm: f64) -> f64 {
-    let squared: f64 = params
+pub fn clip_grad_norm(params: &[Tensor], max_norm: Float) -> Float {
+    let squared: Float = params
         .iter()
-        .filter_map(|p| p.grad().map(|g| g.iter().map(|x| x * x).sum::<f64>()))
+        .filter_map(|p| {
+            p.grad().map(|g| g.iter().map(|x| x * x).sum::<Float>())
+        })
         .sum();
     let norm = squared.sqrt();
 

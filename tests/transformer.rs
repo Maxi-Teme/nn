@@ -1,10 +1,10 @@
 mod common;
 
-use common::random;
+use common::{TINY, random};
 use ndarray_rand::rand::SeedableRng;
 use ndarray_rand::rand::rngs::StdRng;
 use nn::Optimizer;
-use nn::autograd::{Tensor, check_gradients, no_grad};
+use nn::autograd::{GRADIENT_TOLERANCE, Tensor, check_gradients, no_grad};
 use nn::language_model::{TransformerLm, TransformerLmConfig, sample_batch};
 use nn::modules::{LayerNorm, MultiHeadAttention, TransformerBlock};
 use nn::text::CharVocab;
@@ -22,7 +22,7 @@ fn layer_norm_normalizes_rows() {
     for row in y.value().rows() {
         let mean = row.mean().unwrap();
         let var = row.mapv(|v| (v - mean).powi(2)).mean().unwrap();
-        assert!(mean.abs() < 1e-10, "mean {mean}");
+        assert!(mean.abs() < TINY, "mean {mean}");
         assert!((var - 1.0).abs() < 1e-3, "variance {var}");
     }
 }
@@ -37,7 +37,10 @@ fn layer_norm_gradients_match_numeric() {
     params.push(x.clone());
     let error =
         check_gradients(&params, || weighted_sum(&norm.forward(&x), &w));
-    assert!(error < 1e-6, "relative gradient error {error}");
+    assert!(
+        error < GRADIENT_TOLERANCE,
+        "relative gradient error {error}"
+    );
 }
 
 #[test]
@@ -51,7 +54,10 @@ fn attention_gradients_match_numeric() {
     let error = check_gradients(&params, || {
         weighted_sum(&attention.forward(&x, &[3, 3], true), &w)
     });
-    assert!(error < 1e-6, "relative gradient error {error}");
+    assert!(
+        error < GRADIENT_TOLERANCE,
+        "relative gradient error {error}"
+    );
 }
 
 /// With a causal mask, output `t` must not depend on inputs after `t`, and
@@ -78,6 +84,12 @@ fn causal_attention_does_not_look_ahead_or_across_sequences() {
 }
 
 #[test]
+// ReLU kinks and f32 rounding make finite differences over a whole
+// network unreliable; this check needs f64.
+#[cfg_attr(
+    not(feature = "f64"),
+    ignore = "needs f64: cargo test --features f64"
+)]
 fn transformer_block_gradients_match_numeric() {
     let block = TransformerBlock::new(4, 2);
     let x = Tensor::param(random(4, 4, -1.0, 1.0));
@@ -87,7 +99,10 @@ fn transformer_block_gradients_match_numeric() {
     let error = check_gradients(&params, || {
         weighted_sum(&block.forward(&x, &[2, 2], true), &w)
     });
-    assert!(error < 1e-6, "relative gradient error {error}");
+    assert!(
+        error < GRADIENT_TOLERANCE,
+        "relative gradient error {error}"
+    );
 }
 
 #[test]

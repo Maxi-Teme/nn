@@ -36,6 +36,7 @@
 
 mod common;
 
+use nn::Float;
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 use std::time::Instant;
@@ -228,7 +229,7 @@ struct TrainSettings {
     config: ReaderConfig,
     steps: usize,
     batch_size: usize,
-    peak_lr: f64,
+    peak_lr: Float,
     eval_every: usize,
     max_span: usize,
 }
@@ -316,9 +317,9 @@ fn train(retriever: &Retriever, s: &TrainSettings) -> Result<Reader, NNError> {
         100.0
             * eval_set
                 .iter()
-                .map(|e| 1.0 / e.passage.len() as f64)
-                .sum::<f64>()
-            / eval_set.len() as f64
+                .map(|e| 1.0 / e.passage.len() as Float)
+                .sum::<Float>()
+            / eval_set.len() as Float
     );
 
     let warmup = (s.steps / 10).max(1).min(s.steps.max(1));
@@ -379,7 +380,7 @@ fn evaluate(
     reader: &Reader,
     examples: &[SpanExample],
     max_span: usize,
-) -> (f64, f64) {
+) -> (Float, Float) {
     let mut exact = 0;
     let mut start_right = 0;
     for e in examples {
@@ -389,6 +390,6 @@ fn evaluate(
             exact += usize::from(span.start == e.start && span.end == e.end);
         }
     }
-    let n = examples.len().max(1) as f64;
-    (exact as f64 / n, start_right as f64 / n)
+    let n = examples.len().max(1) as Float;
+    (exact as Float / n, start_right as Float / n)
 }

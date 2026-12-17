@@ -1,3 +1,4 @@
+use crate::Float;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::Path;
@@ -44,11 +45,11 @@ impl Sequential {
         &self.optimizer
     }
 
-    pub fn learning_rate(&self) -> f64 {
+    pub fn learning_rate(&self) -> Float {
         self.optimizer.learning_rate()
     }
 
-    pub fn set_learning_rate(&mut self, learning_rate: f64) -> &mut Self {
+    pub fn set_learning_rate(&mut self, learning_rate: Float) -> &mut Self {
         self.optimizer.set_learning_rate(learning_rate);
         self
     }
@@ -57,8 +58,8 @@ impl Sequential {
     /// the parameters once.
     pub fn fit(
         &mut self,
-        inputs: &Array2<f64>,
-        labels: &Array2<f64>,
+        inputs: &Array2<Float>,
+        labels: &Array2<Float>,
     ) -> Result<(), NNError> {
         self.check_labels(inputs, labels)?;
         self.fit_unchecked(inputs.clone(), labels);
@@ -69,8 +70,8 @@ impl Sequential {
     /// consecutive batches of `batch_size` (the last batch may be smaller).
     pub fn fit_epoch(
         &mut self,
-        inputs: &Array2<f64>,
-        labels: &Array2<f64>,
+        inputs: &Array2<Float>,
+        labels: &Array2<Float>,
         batch_size: usize,
     ) -> Result<(), NNError> {
         if batch_size == 0 {
@@ -89,8 +90,8 @@ impl Sequential {
 
     pub fn predict(
         &self,
-        inputs: &Array2<f64>,
-    ) -> Result<Array2<f64>, NNError> {
+        inputs: &Array2<Float>,
+    ) -> Result<Array2<Float>, NNError> {
         self.check_inputs(inputs)?;
         Ok(self.predict_unchecked(inputs.clone()))
     }
@@ -98,9 +99,9 @@ impl Sequential {
     /// Mean loss of the model's predictions for `inputs`.
     pub fn loss(
         &self,
-        inputs: &Array2<f64>,
-        targets: &Array2<f64>,
-    ) -> Result<f64, NNError> {
+        inputs: &Array2<Float>,
+        targets: &Array2<Float>,
+    ) -> Result<Float, NNError> {
         self.check_labels(inputs, targets)?;
         let predictions = self.predict_unchecked(inputs.clone());
         Ok(self.loss_fn.mean_loss(&predictions, targets))
@@ -109,9 +110,9 @@ impl Sequential {
     /// Fraction of samples whose predicted class matches the target class.
     pub fn accuracy(
         &self,
-        inputs: &Array2<f64>,
-        targets: &Array2<f64>,
-    ) -> Result<f64, NNError> {
+        inputs: &Array2<Float>,
+        targets: &Array2<Float>,
+    ) -> Result<Float, NNError> {
         self.check_labels(inputs, targets)?;
         let predictions = self.predict_unchecked(inputs.clone());
         Ok(self.loss_fn.accuracy(&predictions, targets))
@@ -133,7 +134,7 @@ impl Sequential {
     }
 
     /// One training step: forward pass, loss, backward pass, update.
-    fn fit_unchecked(&mut self, inputs: Array2<f64>, labels: &Array2<f64>) {
+    fn fit_unchecked(&mut self, inputs: Array2<Float>, labels: &Array2<Float>) {
         // Forward: build the graph from the inputs to the loss.
         let mut output = Tensor::new(inputs);
         for layer in &self.layers {
@@ -152,7 +153,7 @@ impl Sequential {
         self.optimizer.step(&params);
     }
 
-    fn predict_unchecked(&self, inputs: Array2<f64>) -> Array2<f64> {
+    fn predict_unchecked(&self, inputs: Array2<Float>) -> Array2<Float> {
         no_grad(|| {
             let mut output = Tensor::new(inputs);
             for layer in &self.layers {
@@ -165,7 +166,7 @@ impl Sequential {
     /// Checks that the model has layers, that their sizes chain up, and that
     /// `inputs` is finite and fits the first layer. Returns the number of
     /// output columns.
-    fn check_inputs(&self, inputs: &Array2<f64>) -> Result<usize, NNError> {
+    fn check_inputs(&self, inputs: &Array2<Float>) -> Result<usize, NNError> {
         if self.layers.is_empty() {
             return Err(NNError::EmptyModel);
         }
@@ -198,8 +199,8 @@ impl Sequential {
     /// input and one column per model output.
     fn check_labels(
         &self,
-        inputs: &Array2<f64>,
-        labels: &Array2<f64>,
+        inputs: &Array2<Float>,
+        labels: &Array2<Float>,
     ) -> Result<(), NNError> {
         let n_outputs = self.check_inputs(inputs)?;
 

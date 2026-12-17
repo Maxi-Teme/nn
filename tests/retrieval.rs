@@ -1,11 +1,11 @@
 mod common;
 
-use common::random;
+use common::{TINY, random};
 use ndarray::{Array2, array};
 use ndarray_rand::rand::SeedableRng;
 use ndarray_rand::rand::rngs::StdRng;
 use nn::Optimizer;
-use nn::autograd::{Tensor, check_gradients};
+use nn::autograd::{GRADIENT_TOLERANCE, Tensor, check_gradients};
 use nn::modules::MultiHeadAttention;
 use nn::retrieval::{
     Bm25, TextEncoder, TextEncoderConfig, VectorIndex, contrastive_loss,
@@ -185,7 +185,7 @@ fn contrastive_loss_gradients_match_numeric() {
     let error = check_gradients(&[q.clone(), p.clone()], || {
         contrastive_loss(&q, &p, 0.5)
     });
-    assert!(error < 1e-7, "{error}");
+    assert!(error < GRADIENT_TOLERANCE, "{error}");
 }
 
 // ---------------------------------------------------------------- encoder
@@ -207,7 +207,7 @@ fn encoder_outputs_unit_vectors_for_ragged_input() {
         encoder.forward(&[vec![1, 2, 3], vec![4], vec![5, 6, 7, 8, 9, 10, 11]]);
     assert_eq!(out.shape(), (3, 8));
     for row in out.value().rows() {
-        assert!((row.dot(&row) - 1.0).abs() < 1e-9);
+        assert!((row.dot(&row) - 1.0).abs() < TINY);
     }
 }
 
@@ -217,7 +217,7 @@ fn encoder_result_does_not_depend_on_batch_neighbours() {
     let alone = encoder.encode(&[vec![1, 2, 3]], 1);
     let together = encoder.encode(&[vec![9, 9], vec![1, 2, 3], vec![4]], 8);
     for (a, b) in alone.row(0).iter().zip(together.row(1)) {
-        assert!((a - b).abs() < 1e-12);
+        assert!((a - b).abs() < TINY);
     }
     // Empty sequences get a zero vector instead of a panic.
     let with_empty = encoder.encode(&[vec![], vec![1]], 8);
@@ -234,7 +234,7 @@ fn attention_with_ragged_lengths_gradients_match_numeric() {
     let error = check_gradients(&params, || {
         attention.forward(&x, &[2, 3], false).mul(&w).sum()
     });
-    assert!(error < 1e-6, "{error}");
+    assert!(error < GRADIENT_TOLERANCE, "{error}");
 }
 
 /// Ten "topics", each a passage of tokens from its own range. The encoder

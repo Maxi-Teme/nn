@@ -1,3 +1,4 @@
+use crate::Float;
 use ndarray::{Array2, ArrayView1};
 use serde::{Deserialize, Serialize};
 
@@ -10,11 +11,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VectorIndex {
     /// One row per item, normally of unit length.
-    pub vectors: Array2<f64>,
+    pub vectors: Array2<Float>,
 }
 
 impl VectorIndex {
-    pub fn new(vectors: Array2<f64>) -> Self {
+    pub fn new(vectors: Array2<Float>) -> Self {
         Self { vectors }
     }
 
@@ -30,9 +31,9 @@ impl VectorIndex {
     /// first: `(row, score)`.
     pub fn search(
         &self,
-        query: ArrayView1<f64>,
+        query: ArrayView1<Float>,
         k: usize,
-    ) -> Vec<(usize, f64)> {
+    ) -> Vec<(usize, Float)> {
         let scores = self.vectors.dot(&query);
         top_k(scores.iter().copied(), k)
     }
@@ -40,10 +41,10 @@ impl VectorIndex {
 
 /// Indices and values of the `k` largest values, largest first.
 pub(super) fn top_k(
-    scores: impl Iterator<Item = f64>,
+    scores: impl Iterator<Item = Float>,
     k: usize,
-) -> Vec<(usize, f64)> {
-    let mut ranked: Vec<(usize, f64)> = scores.enumerate().collect();
+) -> Vec<(usize, Float)> {
+    let mut ranked: Vec<(usize, Float)> = scores.enumerate().collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
     ranked.truncate(k);
     ranked

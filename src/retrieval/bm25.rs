@@ -1,3 +1,4 @@
+use crate::Float;
 use std::collections::HashMap;
 
 use super::index::top_k;
@@ -24,12 +25,12 @@ use super::index::top_k;
 /// matches identical words, so "zero" never finds "nought".
 #[derive(Debug, Clone)]
 pub struct Bm25 {
-    k1: f64,
-    b: f64,
+    k1: Float,
+    b: Float,
     /// Word counts of every passage.
     term_counts: Vec<HashMap<String, usize>>,
     lengths: Vec<usize>,
-    average_length: f64,
+    average_length: Float,
     /// Number of passages containing each word.
     document_frequency: HashMap<String, usize>,
 }
@@ -54,8 +55,8 @@ impl Bm25 {
             term_counts.push(counts);
         }
 
-        let average_length =
-            lengths.iter().sum::<usize>() as f64 / lengths.len().max(1) as f64;
+        let average_length = lengths.iter().sum::<usize>() as Float
+            / lengths.len().max(1) as Float;
         Self {
             k1: 1.2,
             b: 0.75,
@@ -67,8 +68,8 @@ impl Bm25 {
     }
 
     /// The `k` best passages for `query`, best first: `(index, score)`.
-    pub fn search(&self, query: &str, k: usize) -> Vec<(usize, f64)> {
-        let n = self.term_counts.len() as f64;
+    pub fn search(&self, query: &str, k: usize) -> Vec<(usize, Float)> {
+        let n = self.term_counts.len() as Float;
         let query_words = words(query);
         let scores =
             self.term_counts
@@ -76,19 +77,19 @@ impl Bm25 {
                 .zip(&self.lengths)
                 .map(|(counts, &len)| {
                     let length_norm = 1.0 - self.b
-                        + self.b * len as f64 / self.average_length;
+                        + self.b * len as Float / self.average_length;
                     query_words
                         .iter()
                         .filter_map(|word| {
-                            let tf = *counts.get(word)? as f64;
-                            let df = self.document_frequency[word] as f64;
+                            let tf = *counts.get(word)? as Float;
+                            let df = self.document_frequency[word] as Float;
                             let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
                             Some(
                                 idf * tf * (self.k1 + 1.0)
                                     / (tf + self.k1 * length_norm),
                             )
                         })
-                        .sum::<f64>()
+                        .sum::<Float>()
                 });
         top_k(scores, k)
     }

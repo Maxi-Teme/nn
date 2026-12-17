@@ -1,3 +1,4 @@
+use crate::Float;
 use ndarray::Array2;
 use ndarray_rand::rand::Rng;
 use ndarray_rand::rand::seq::index::sample;
@@ -28,7 +29,7 @@ pub fn ict_batch(
     batch_size: usize,
     max_query: usize,
     max_context: usize,
-    keep_query: f64,
+    keep_query: Float,
     rng: &mut impl Rng,
 ) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
     assert!(
@@ -44,7 +45,7 @@ pub fn ict_batch(
         .map(|p| {
             let sentences = &passages[p];
             let taken = rng.random_range(0..sentences.len());
-            let keep = rng.random::<f64>() < keep_query;
+            let keep = rng.random::<Float>() < keep_query;
 
             let query: Vec<usize> =
                 sentences[taken].iter().copied().take(max_query).collect();
@@ -86,7 +87,7 @@ pub fn ict_batch(
 pub fn contrastive_loss(
     queries: &Tensor,
     passages: &Tensor,
-    temperature: f64,
+    temperature: Float,
 ) -> Tensor {
     let n = queries.shape().0;
     assert_eq!(passages.shape().0, n, "one passage per query");
@@ -102,10 +103,10 @@ pub fn contrastive_loss(
 /// highest-scoring passages: row `i` of `queries` belongs to row `i` of
 /// `passages`.
 pub fn recall_at_k(
-    queries: &Array2<f64>,
-    passages: &Array2<f64>,
+    queries: &Array2<Float>,
+    passages: &Array2<Float>,
     k: usize,
-) -> f64 {
+) -> Float {
     let scores = queries.dot(&passages.t());
     let hits = scores
         .rows()
@@ -117,5 +118,5 @@ pub fn recall_at_k(
             row.iter().filter(|&&s| s > own).count() < k
         })
         .count();
-    hits as f64 / queries.nrows().max(1) as f64
+    hits as Float / queries.nrows().max(1) as Float
 }

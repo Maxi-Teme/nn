@@ -1,44 +1,45 @@
 use ndarray::{Array1, Array2};
+use nn::Float;
 use nn::conversions::one_hot_encode;
 use nn::{Layer, Loss, NNError, Optimizer, Sequential};
 
 /// Inputs and one-hot encoded labels.
-type Dataset = (Array2<f64>, Array2<f64>);
+type Dataset = (Array2<Float>, Array2<Float>);
 
 pub fn load_mnist_dataset() -> Result<(Dataset, Dataset), NNError> {
     let image_size = 28 * 28;
 
-    let x_train_raw: Vec<f64> =
+    let x_train_raw: Vec<Float> =
         mnist_read::read_data("data/mnist/train-images.idx3-ubyte")
             .into_iter()
-            .map(|d| d as f64 / 255.0)
+            .map(|d| d as Float / 255.0)
             .collect();
 
-    let y_train_raw: Vec<f64> =
+    let y_train_raw: Vec<Float> =
         mnist_read::read_labels("data/mnist/train-labels.idx1-ubyte")
             .into_iter()
-            .map(|l| l as f64)
+            .map(|l| l as Float)
             .collect();
 
-    let x_test_raw: Vec<f64> =
+    let x_test_raw: Vec<Float> =
         mnist_read::read_data("data/mnist/t10k-images.idx3-ubyte")
             .into_iter()
-            .map(|d| d as f64 / 255.0)
+            .map(|d| d as Float / 255.0)
             .collect();
 
-    let y_test_raw: Vec<f64> =
+    let y_test_raw: Vec<Float> =
         mnist_read::read_labels("data/mnist/t10k-labels.idx1-ubyte")
             .into_iter()
-            .map(|l| l as f64)
+            .map(|l| l as Float)
             .collect();
 
-    let x_train: Array2<f64> = Array2::from_shape_vec(
+    let x_train: Array2<Float> = Array2::from_shape_vec(
         (x_train_raw.len() / image_size, image_size),
         x_train_raw,
     )
     .unwrap();
 
-    let y_train = one_hot_encode(Array1::<f64>::from_vec(y_train_raw))?;
+    let y_train = one_hot_encode(Array1::<Float>::from_vec(y_train_raw))?;
 
     println!(
         "\nx_train: {:?}, y_train: {:?}",
@@ -46,13 +47,13 @@ pub fn load_mnist_dataset() -> Result<(Dataset, Dataset), NNError> {
         y_train.shape()
     );
 
-    let x_test: Array2<f64> = Array2::from_shape_vec(
+    let x_test: Array2<Float> = Array2::from_shape_vec(
         (x_test_raw.len() / image_size, image_size),
         x_test_raw,
     )
     .unwrap();
 
-    let y_test = one_hot_encode(Array1::<f64>::from_vec(y_test_raw))?;
+    let y_test = one_hot_encode(Array1::<Float>::from_vec(y_test_raw))?;
 
     println!(
         "x_test: {:?}, y_test: {:?}\n",

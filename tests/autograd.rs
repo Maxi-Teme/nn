@@ -7,12 +7,13 @@
 
 mod common;
 
-use common::{assert_close, random};
+use common::{TINY, assert_close, random};
 use ndarray::{Array2, array};
-use nn::autograd::{Tensor, check_gradients, no_grad};
+use nn::Float;
+use nn::autograd::{GRADIENT_TOLERANCE, Tensor, check_gradients, no_grad};
 use nn::functions::softmax_and_cce_grad;
 
-const TOL: f64 = 1e-7;
+const TOL: Float = GRADIENT_TOLERANCE;
 
 fn param(rows: usize, cols: usize) -> Tensor {
     Tensor::param(random(rows, cols, -1.0, 1.0))
@@ -32,7 +33,7 @@ fn check(params: &[Tensor], f: impl Fn() -> Tensor) {
 fn weighted_sum(t: &Tensor) -> Tensor {
     let (rows, cols) = t.shape();
     let weights = Array2::from_shape_fn((rows, cols), |(i, j)| {
-        1.0 + i as f64 + 0.5 * j as f64
+        1.0 + i as Float + 0.5 * j as Float
     });
     t.mul(&Tensor::new(weights)).sum()
 }
@@ -137,7 +138,7 @@ fn log_softmax_is_stable_for_large_logits() {
     let a = Tensor::new(array![[1000.0, 0.0, -1000.0]]);
     let y = a.log_softmax();
     assert!(y.value().iter().all(|v| v.is_finite()));
-    assert!(y.value()[(0, 0)].abs() < 1e-12);
+    assert!(y.value()[(0, 0)].abs() < TINY);
 }
 
 /// Autograd through `log_softmax` reproduces the hand-derived shortcut
@@ -162,7 +163,7 @@ fn cross_entropy_gradient_matches_hand_derived_formula() {
         &nn::functions::softmax(&logits.value()),
         &targets,
     );
-    assert_close(&logits.grad().unwrap(), &expected, 1e-12);
+    assert_close(&logits.grad().unwrap(), &expected, TINY);
 }
 
 // ---------------------------------------------------------------- graph
@@ -268,9 +269,9 @@ fn log_sigmoid_gradient_and_stability() {
     let extreme = Tensor::new(array![[-1000.0, 0.0, 1000.0]]);
     let y = extreme.log_sigmoid();
     let y = y.value();
-    assert!((y[(0, 0)] + 1000.0).abs() < 1e-9);
-    assert!((y[(0, 1)] - 0.5_f64.ln()).abs() < 1e-12);
-    assert!(y[(0, 2)].abs() < 1e-12);
+    assert!((y[(0, 0)] + 1000.0).abs() < TINY);
+    assert!((y[(0, 1)] - (0.5 as Float).ln()).abs() < TINY);
+    assert!(y[(0, 2)].abs() < TINY);
 }
 
 #[test]
@@ -324,7 +325,7 @@ fn cross_entropy_matches_log_softmax_version() {
     check(&[logits.clone()], || logits.cross_entropy(&targets));
 
     let one_hot = Array2::from_shape_fn((4, 3), |(i, j)| {
-        f64::from(u8::from(targets[i] == j))
+        Float::from(u8::from(targets[i] == j))
     });
     let composed = logits
         .log_softmax()
@@ -332,13 +333,13 @@ fn cross_entropy_matches_log_softmax_version() {
         .sum()
         .scale(-0.25);
     assert!(
-        (logits.cross_entropy(&targets).item() - composed.item()).abs() < 1e-12
+        (logits.cross_entropy(&targets).item() - composed.item()).abs() < TINY
     );
 }
 
 #[test]
 fn cross_entropy_is_stable_for_large_logits() {
     let logits = Tensor::new(array![[1000.0, -1000.0]]);
-    assert!(logits.cross_entropy(&[0]).item().abs() < 1e-12);
-    assert!((logits.cross_entropy(&[1]).item() - 2000.0).abs() < 1e-9);
+    assert!(logits.cross_entropy(&[0]).item().abs() < TINY);
+    assert!((logits.cross_entropy(&[1]).item() - 2000.0).abs() < TINY);
 }
