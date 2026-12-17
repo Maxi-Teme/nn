@@ -3,8 +3,8 @@
 //! cargo run --release --example tokenize_corpus [dir] [--option value ...]
 //!
 //! Reads `train.txt` and `val.txt` from `dir` (default
-//! `data/corpus/electronics`, as written by `scripts/electronics_corpus.py`
-//! build). Documents in them end with a line `<|endoftext|>`.
+//! `data/corpus/electronics`, as written by the `build_corpus` example).
+//! Documents in them end with a line `<|endoftext|>`.
 //!
 //! 1. Learns a byte-level BPE vocabulary from an even sample of the training
 //!    documents (BPE training looks at every pair of tokens for every merge,

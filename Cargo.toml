@@ -30,3 +30,5 @@ f64 = []
 
 [dev-dependencies]
 mnist_read = "1"
+# Only for the build_corpus example: reads the downloaded Parquet files.
+parquet = { version = "60", default-features = false, features = ["snap", "zstd", "lz4", "brotli", "flate2-rust_backend", "simdutf8"] }
