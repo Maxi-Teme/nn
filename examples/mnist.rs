@@ -1,12 +1,11 @@
-use ndarray::{Array1, Array2, Axis};
-use ndarray_rand::rand::seq::SliceRandom;
+use ndarray::{Array1, Array2};
 use nn::conversions::one_hot_encode;
-use nn::{Layer, Loss, Model, Sequential};
+use nn::{Layer, Loss, NNError, Optimizer, Sequential};
 
 /// Inputs and one-hot encoded labels.
 type Dataset = (Array2<f64>, Array2<f64>);
 
-pub fn load_mnist_dataset() -> (Dataset, Dataset) {
+pub fn load_mnist_dataset() -> Result<(Dataset, Dataset), NNError> {
     let image_size = 28 * 28;
 
     let x_train_raw: Vec<f64> =
@@ -39,7 +38,7 @@ pub fn load_mnist_dataset() -> (Dataset, Dataset) {
     )
     .unwrap();
 
-    let y_train = one_hot_encode(Array1::<f64>::from_vec(y_train_raw));
+    let y_train = one_hot_encode(Array1::<f64>::from_vec(y_train_raw))?;
 
     println!(
         "\nx_train: {:?}, y_train: {:?}",
@@ -53,7 +52,7 @@ pub fn load_mnist_dataset() -> (Dataset, Dataset) {
     )
     .unwrap();
 
-    let y_test = one_hot_encode(Array1::<f64>::from_vec(y_test_raw));
+    let y_test = one_hot_encode(Array1::<f64>::from_vec(y_test_raw))?;
 
     println!(
         "x_test: {:?}, y_test: {:?}\n",
@@ -61,73 +60,52 @@ pub fn load_mnist_dataset() -> (Dataset, Dataset) {
         y_test.shape()
     );
 
-    ((x_train, y_train), (x_test, y_test))
+    Ok(((x_train, y_train), (x_test, y_test)))
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let epochs = 20;
     let batch_size = 10000;
     let learning_rate = 0.1;
 
-    let ((x_train, y_train), (x_test, y_test)) = load_mnist_dataset();
+    let ((x_train, y_train), (x_test, y_test)) = load_mnist_dataset()?;
 
     let mut model = Sequential::new();
-    model.add_layer(Layer::new_dense(
-        x_train.ncols(),
-        800,
-        Some(learning_rate),
-    ));
-    model.add_layer(Layer::new_relu());
-    model.add_layer(Layer::new_dropout(800, 1, 10));
-    model.add_layer(Layer::new_dense(
-        800,
-        y_train.ncols(),
-        Some(learning_rate),
-    ));
-    model.set_loss_fn(Loss::new_scce());
+    model
+        .add_layer(Layer::new_dense(x_train.ncols(), 800))
+        .add_layer(Layer::new_relu())
+        .add_layer(Layer::new_dropout(800, 1, 10))
+        .add_layer(Layer::new_dense(800, y_train.ncols()));
+    model
+        .set_loss_fn(Loss::new_scce())
+        .set_optimizer(Optimizer::sgd(learning_rate));
 
-    let n_samples = x_train.nrows();
-    let number_of_batches = n_samples.div_ceil(batch_size);
-
-    println!("Training data has {n_samples} datapoints.\n");
     println!(
-        "Will train {epochs} epochs each with {number_of_batches} batches \
-         of size {batch_size}"
+        "Training on {} samples for {epochs} epochs with batches of \
+         {batch_size}",
+        x_train.nrows()
     );
 
-    let mut rng = ndarray_rand::rand::rng();
-    let mut indices: Vec<usize> = (0..n_samples).collect();
+    for e in 1..=epochs {
+        model.fit_epoch(&x_train, &y_train, batch_size)?;
 
-    for e in 0..epochs {
-        println!("\nEpoch: {}", e + 1);
-
-        indices.shuffle(&mut rng);
-
-        // The last batch may be smaller than `batch_size`.
-        for (i, batch) in indices.chunks(batch_size).enumerate() {
-            let x_batch = x_train.select(Axis(0), batch);
-            let y_batch = y_train.select(Axis(0), batch);
-
-            model.fit(&x_batch, &y_batch);
-
-            println!(
-                "[{}/{}]: loss: {:.4} acc: {:.4}",
-                i * batch_size + batch.len(),
-                n_samples,
-                model.loss(&x_batch, &y_batch),
-                model.accuracy(&x_batch, &y_batch),
-            );
-        }
+        println!(
+            "epoch {e}/{epochs}: loss: {:.4} acc: {:.4}",
+            model.loss(&x_train, &y_train)?,
+            model.accuracy(&x_train, &y_train)?,
+        );
     }
 
-    std::fs::create_dir_all("data/models").unwrap();
-    model.save("data/models/mnist.json").unwrap();
+    std::fs::create_dir_all("data/models")?;
+    model.save("data/models/mnist.json")?;
 
-    let loaded_model = Sequential::load("data/models/mnist.json").unwrap();
+    let loaded_model = Sequential::load("data/models/mnist.json")?;
 
     println!(
         "\nloaded model on test set: loss: {:.4} acc: {:.4}",
-        loaded_model.loss(&x_test, &y_test),
-        loaded_model.accuracy(&x_test, &y_test),
+        loaded_model.loss(&x_test, &y_test)?,
+        loaded_model.accuracy(&x_test, &y_test)?,
     );
+
+    Ok(())
 }

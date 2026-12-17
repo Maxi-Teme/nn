@@ -9,19 +9,16 @@ use crate::functions::{relu, relu_grad, softmax, softmax_grad};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub enum Layer {
-    Dense(Dense),
+    /// Boxed because it is much larger than the other variants.
+    Dense(Box<Dense>),
     Dropout(Dropout),
     ReLU(ReLU),
     Softmax(Softmax),
 }
 
 impl Layer {
-    pub fn new_dense(
-        n_inputs: usize,
-        size: usize,
-        learning_rate: Option<f64>,
-    ) -> Self {
-        Self::Dense(Dense::new(n_inputs, size, learning_rate))
+    pub fn new_dense(n_inputs: usize, size: usize) -> Self {
+        Self::Dense(Box::new(Dense::new(n_inputs, size)))
     }
 
     pub fn new_dropout(
@@ -57,12 +54,30 @@ impl Layer {
             Self::Softmax(softmax) => softmax.backward(dvalues),
         }
     }
+
     pub fn predict(&self, inputs: Array2<f64>) -> Array2<f64> {
         match self {
             Self::Dense(dense) => dense.predict(inputs),
             Self::Dropout(dropout) => dropout.predict(inputs),
             Self::ReLU(relu) => relu.predict(inputs),
             Self::Softmax(softmax) => softmax.predict(inputs),
+        }
+    }
+
+    /// Number of input columns the layer requires, if it is fixed.
+    pub fn n_inputs(&self) -> Option<usize> {
+        match self {
+            Self::Dense(dense) => Some(dense.weights.nrows()),
+            Self::Dropout(dropout) => Some(dropout.n_inputs),
+            Self::ReLU(_) | Self::Softmax(_) => None,
+        }
+    }
+
+    /// Number of output columns for `n_inputs` input columns.
+    pub fn n_outputs(&self, n_inputs: usize) -> usize {
+        match self {
+            Self::Dense(dense) => dense.weights.ncols(),
+            Self::Dropout(_) | Self::ReLU(_) | Self::Softmax(_) => n_inputs,
         }
     }
 }
@@ -75,22 +90,11 @@ trait Layerable {
     fn predict(&self, inputs: Array2<f64>) -> Array2<f64>;
 }
 
-const DEFAULT_LEARNING_RATE: f64 = 0.1;
-
-fn default_learning_rate() -> f64 {
-    DEFAULT_LEARNING_RATE
-}
-
 /// dense network layer with weights and biases
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Dense {
     weights: Array2<f64>,
     biases: Array1<f64>,
-
-    /// Saved with the model; files written before it was saved fall back to
-    /// the default.
-    #[serde(default = "default_learning_rate")]
-    learning_rate: f64,
 
     #[serde(skip)]
     last_inputs: Array2<f64>,
@@ -98,16 +102,10 @@ pub struct Dense {
     dweights: Array2<f64>,
     #[serde(skip)]
     dbiases: Array1<f64>,
-    #[serde(skip)]
-    dinputs: Array2<f64>,
 }
 
 impl Dense {
-    pub fn new(
-        n_inputs: usize,
-        size: usize,
-        learning_rate: Option<f64>,
-    ) -> Self {
+    pub fn new(n_inputs: usize, size: usize) -> Self {
         Self {
             weights: Array2::<f64>::random(
                 (n_inputs, size),
@@ -115,17 +113,28 @@ impl Dense {
             ),
             biases: Array1::<f64>::zeros(size),
 
-            learning_rate: learning_rate.unwrap_or(DEFAULT_LEARNING_RATE),
-
             last_inputs: Array2::<f64>::zeros((0, 0)),
             dweights: Array2::<f64>::zeros((0, 0)),
             dbiases: Array1::<f64>::zeros(0),
-            dinputs: Array2::<f64>::zeros((0, 0)),
         }
     }
 
-    pub fn set_learning_rate(&mut self, learning_rate: f64) {
-        self.learning_rate = learning_rate;
+    /// Parameters together with their gradients from the last `backward`:
+    /// `(weights, dweights, biases, dbiases)`.
+    pub(crate) fn params_and_grads(
+        &mut self,
+    ) -> (
+        &mut Array2<f64>,
+        &Array2<f64>,
+        &mut Array1<f64>,
+        &Array1<f64>,
+    ) {
+        (
+            &mut self.weights,
+            &self.dweights,
+            &mut self.biases,
+            &self.dbiases,
+        )
     }
 }
 
@@ -140,13 +149,7 @@ impl Layerable for Dense {
         self.dweights = self.last_inputs.t().dot(dvalues);
         self.dbiases = dvalues.sum_axis(Axis(0));
 
-        // compute dinputs before modifying weights
-        self.dinputs = dvalues.dot(&self.weights.t());
-
-        self.weights = &self.weights - self.learning_rate * &self.dweights;
-        self.biases = &self.biases - self.learning_rate * &self.dbiases;
-
-        self.dinputs.clone()
+        dvalues.dot(&self.weights.t())
     }
 
     fn predict(&self, inputs: Array2<f64>) -> Array2<f64> {

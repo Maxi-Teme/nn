@@ -1,7 +1,5 @@
-use ndarray::{Array1, Array2, Axis, Zip};
+use ndarray::{Array, Array1, Array2, Axis, Dimension, Zip};
 use ndarray_stats::QuantileExt;
-
-use crate::conversions::one_hot_decode;
 
 pub fn relu(inputs: &Array2<f64>) -> Array2<f64> {
     inputs.map(|i| i.max(0.0))
@@ -47,26 +45,16 @@ pub fn softmax_grad(
     dinputs
 }
 
+/// Gradient of `cce_mean(softmax(z), targets)` with respect to the logits
+/// `z`, given the softmax outputs `softmax_outputs = softmax(z)`.
 pub fn softmax_and_cce_grad(
-    dvalues: &Array2<f64>,
+    softmax_outputs: &Array2<f64>,
     targets: &Array2<f64>,
 ) -> Array2<f64> {
-    let mut dinputs = dvalues.clone();
-
-    let samples = dvalues.nrows();
-
-    let y_true = one_hot_decode(targets);
-
-    Zip::from(dinputs.axis_iter_mut(Axis(0)))
-        .and(&y_true)
-        .for_each(|mut drow, y| {
-            let update = drow.get_mut(*y as usize).unwrap();
-            *update -= 1.0;
-        });
-
-    dinputs / samples as f64
+    (softmax_outputs - targets) / softmax_outputs.nrows() as f64
 }
 
+//
 // cost functions
 //
 
@@ -94,19 +82,30 @@ pub fn cce_grad(dvalues: &Array2<f64>, targets: &Array2<f64>) -> Array2<f64> {
 // accuracy
 //
 
+/// Fraction of rows whose largest prediction is at the same index as the
+/// largest target (the hot entry of a one-hot row).
 pub fn accuracy(predictions: &Array2<f64>, targets: &Array2<f64>) -> f64 {
-    let predicted_class_indices = argmax(predictions).map(|i| *i as f64);
-    let target_class_indices = one_hot_decode(targets);
+    let correct = Zip::from(&argmax(predictions))
+        .and(&argmax(targets))
+        .fold(0usize, |acc, p, t| acc + usize::from(p == t));
 
-    let correct: f64 = Zip::from(&predicted_class_indices)
-        .and(&target_class_indices)
-        .fold(0.0, |acc, p, t| if p == t { acc + 1.0 } else { acc });
-
-    correct / targets.nrows() as f64
+    correct as f64 / targets.nrows() as f64
 }
 
 pub fn argmax(predictions: &Array2<f64>) -> Array1<usize> {
     predictions.map_axis(Axis(1), |a| a.argmax_skipnan().unwrap())
+}
+
+/// Replaces NaN with 0 and infinities with the largest finite value of the
+/// same sign.
+pub fn clamp64<D: Dimension>(arr: &mut Array<f64, D>) {
+    arr.mapv_inplace(|v| {
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(f64::MIN, f64::MAX)
+        }
+    });
 }
 
 #[cfg(test)]

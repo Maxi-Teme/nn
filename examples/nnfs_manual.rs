@@ -34,7 +34,7 @@ fn main() {
     let mut biases_out = Array2::<f64>::zeros((1, n_outputs));
 
     let (x, y) = helpers::spiral_data(100, 3);
-    let y = one_hot_encode(y);
+    let y = one_hot_encode(y).expect("spiral labels are class indices");
 
     for e in 1..n_epochs + 1 {
         let z_1 = x.dot(&weights_1) + &biases_1;

@@ -15,6 +15,12 @@ pub enum Loss {
     SoftmaxAndCategoricalCrossEntropy(SoftmaxAndCategoricalCrossEntropy),
 }
 
+impl Default for Loss {
+    fn default() -> Self {
+        Self::new_cce()
+    }
+}
+
 impl Loss {
     pub fn new_cce() -> Self {
         Self::CategoricalCrossEntropy(CategoricalCrossEntropy)

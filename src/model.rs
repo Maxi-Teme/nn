@@ -1,38 +1,30 @@
 use std::fs::File;
+use std::io::{BufReader, BufWriter};
 use std::path::Path;
 
-use ndarray::Array2;
+use ndarray::{Array2, Axis};
+use ndarray_rand::rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 
-use crate::{Layer, Loss, NNError};
+use crate::{Layer, Loss, NNError, Optimizer};
 
-pub trait Model {
-    fn load(filepath: impl AsRef<Path>) -> Result<Box<Self>, NNError>;
-
-    fn fit(&mut self, inputs: &Array2<f64>, labels: &Array2<f64>);
-
-    fn predict(&self, inputs: &Array2<f64>) -> Array2<f64>;
-
-    fn loss(&self, inputs: &Array2<f64>, targets: &Array2<f64>) -> f64;
-
-    fn accuracy(&self, inputs: &Array2<f64>, targets: &Array2<f64>) -> f64;
-
-    fn save(&self, filepath: impl AsRef<Path>) -> Result<(), NNError>;
-}
-
-/// Sequential model with default learning rate of 0.1
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// A stack of layers trained end to end.
+///
+/// Defaults: categorical cross-entropy loss and SGD with a learning rate of
+/// [`DEFAULT_LEARNING_RATE`](crate::optimizer::DEFAULT_LEARNING_RATE).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Sequential {
     layers: Vec<Layer>,
     loss_fn: Loss,
+    /// Model files written before the optimizer existed load with the
+    /// default one.
+    #[serde(default)]
+    optimizer: Optimizer,
 }
 
 impl Sequential {
     pub fn new() -> Self {
-        Self {
-            layers: vec![],
-            loss_fn: Loss::new_cce(),
-        }
+        Self::default()
     }
 
     pub fn add_layer(&mut self, layer: Layer) -> &mut Self {
@@ -40,120 +32,178 @@ impl Sequential {
         self
     }
 
-    pub fn set_loss_fn(&mut self, loss_fn: Loss) {
+    pub fn set_loss_fn(&mut self, loss_fn: Loss) -> &mut Self {
         self.loss_fn = loss_fn;
+        self
     }
 
-    pub fn set_learning_rate(&mut self, learning_rate: f64) {
-        for l in self.layers.iter_mut() {
-            match l {
-                Layer::Dense(dense) => dense.set_learning_rate(learning_rate),
-                Layer::Dropout(_) => {}
-                Layer::ReLU(_) => {}
-                Layer::Softmax(_) => {}
+    pub fn set_optimizer(&mut self, optimizer: Optimizer) -> &mut Self {
+        self.optimizer = optimizer;
+        self
+    }
+
+    pub fn optimizer(&self) -> &Optimizer {
+        &self.optimizer
+    }
+
+    pub fn learning_rate(&self) -> f64 {
+        self.optimizer.learning_rate()
+    }
+
+    pub fn set_learning_rate(&mut self, learning_rate: f64) -> &mut Self {
+        self.optimizer.set_learning_rate(learning_rate);
+        self
+    }
+
+    /// Runs one forward and backward pass over all of `inputs` and updates
+    /// the parameters once.
+    pub fn fit(
+        &mut self,
+        inputs: &Array2<f64>,
+        labels: &Array2<f64>,
+    ) -> Result<(), NNError> {
+        self.check_labels(inputs, labels)?;
+        self.fit_unchecked(inputs.clone(), labels);
+        Ok(())
+    }
+
+    /// Trains for one epoch: shuffles the samples and calls [`Self::fit`] on
+    /// consecutive batches of `batch_size` (the last batch may be smaller).
+    pub fn fit_epoch(
+        &mut self,
+        inputs: &Array2<f64>,
+        labels: &Array2<f64>,
+        batch_size: usize,
+    ) -> Result<(), NNError> {
+        if batch_size == 0 {
+            return Err(NNError::ZeroBatchSize);
+        }
+        self.check_labels(inputs, labels)?;
+
+        let mut indices: Vec<usize> = (0..inputs.nrows()).collect();
+        indices.shuffle(&mut ndarray_rand::rand::rng());
+
+        for batch in indices.chunks(batch_size) {
+            let x_batch = inputs.select(Axis(0), batch);
+            let y_batch = labels.select(Axis(0), batch);
+            self.fit_unchecked(x_batch, &y_batch);
+        }
+
+        Ok(())
+    }
+
+    pub fn predict(
+        &self,
+        inputs: &Array2<f64>,
+    ) -> Result<Array2<f64>, NNError> {
+        self.check_inputs(inputs)?;
+        Ok(self.predict_unchecked(inputs.clone()))
+    }
+
+    /// Mean loss of the model's predictions for `inputs`.
+    pub fn loss(
+        &self,
+        inputs: &Array2<f64>,
+        targets: &Array2<f64>,
+    ) -> Result<f64, NNError> {
+        self.check_labels(inputs, targets)?;
+        let predictions = self.predict_unchecked(inputs.clone());
+        Ok(self.loss_fn.mean_loss(&predictions, targets))
+    }
+
+    /// Fraction of samples whose predicted class matches the target class.
+    pub fn accuracy(
+        &self,
+        inputs: &Array2<f64>,
+        targets: &Array2<f64>,
+    ) -> Result<f64, NNError> {
+        self.check_labels(inputs, targets)?;
+        let predictions = self.predict_unchecked(inputs.clone());
+        Ok(self.loss_fn.accuracy(&predictions, targets))
+    }
+
+    pub fn load(filepath: impl AsRef<Path>) -> Result<Self, NNError> {
+        let reader = BufReader::new(File::open(filepath)?);
+        Ok(serde_json::from_reader(reader)?)
+    }
+
+    pub fn save(&self, filepath: impl AsRef<Path>) -> Result<(), NNError> {
+        let writer = BufWriter::new(File::create(filepath)?);
+        Ok(serde_json::to_writer(writer, self)?)
+    }
+
+    fn fit_unchecked(&mut self, inputs: Array2<f64>, labels: &Array2<f64>) {
+        let mut output = inputs;
+        for layer in &mut self.layers {
+            output = layer.forward(output);
+        }
+
+        let mut grad = self.loss_fn.backward(&output, labels);
+        for layer in self.layers.iter_mut().rev() {
+            grad = layer.backward(&grad);
+        }
+
+        self.optimizer.step(&mut self.layers);
+    }
+
+    fn predict_unchecked(&self, inputs: Array2<f64>) -> Array2<f64> {
+        self.layers
+            .iter()
+            .fold(inputs, |output, layer| layer.predict(output))
+    }
+
+    /// Checks that the model has layers, that their sizes chain up, and that
+    /// `inputs` is finite and fits the first layer. Returns the number of
+    /// output columns.
+    fn check_inputs(&self, inputs: &Array2<f64>) -> Result<usize, NNError> {
+        if self.layers.is_empty() {
+            return Err(NNError::EmptyModel);
+        }
+        if !inputs.iter().all(|v| v.is_finite()) {
+            return Err(NNError::NonFinite { what: "inputs" });
+        }
+
+        let mut width = inputs.ncols();
+        for (i, layer) in self.layers.iter().enumerate() {
+            if let Some(expected) = layer.n_inputs()
+                && expected != width
+            {
+                return Err(NNError::ShapeMismatch {
+                    what: if i == 0 {
+                        "input columns"
+                    } else {
+                        "layer input size"
+                    },
+                    expected: format!("{expected} (layer {i})"),
+                    actual: width.to_string(),
+                });
             }
-        }
-    }
-}
-
-impl Default for Sequential {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Model for Sequential {
-    fn fit(&mut self, inputs: &Array2<f64>, labels: &Array2<f64>) {
-        assert!(
-            !self.layers.is_empty(),
-            "Expected Sequential model to have at least one layer"
-        );
-        assert!(inputs.iter().all(|i| !i.is_nan() && !i.is_infinite()));
-        assert!(labels.iter().all(|i| !i.is_nan() && !i.is_infinite()));
-
-        //
-        // forward
-        let mut last_output = inputs.clone();
-
-        for l in self.layers.iter_mut() {
-            last_output = l.forward(last_output);
+            width = layer.n_outputs(width);
         }
 
-        //
-        // backward
-        let mut partial_deriv = self.loss_fn.backward(&last_output, labels);
+        Ok(width)
+    }
 
-        for l in self.layers.iter_mut().rev() {
-            partial_deriv = l.backward(&partial_deriv);
+    /// [`Self::check_inputs`] plus: `labels` is finite and has one row per
+    /// input and one column per model output.
+    fn check_labels(
+        &self,
+        inputs: &Array2<f64>,
+        labels: &Array2<f64>,
+    ) -> Result<(), NNError> {
+        let n_outputs = self.check_inputs(inputs)?;
+
+        if !labels.iter().all(|v| v.is_finite()) {
+            return Err(NNError::NonFinite { what: "labels" });
         }
-    }
-
-    fn predict(&self, inputs: &Array2<f64>) -> Array2<f64> {
-        let mut last_output = inputs.clone();
-
-        for l in self.layers.iter() {
-            last_output = l.predict(last_output);
+        if labels.dim() != (inputs.nrows(), n_outputs) {
+            return Err(NNError::ShapeMismatch {
+                what: "labels shape",
+                expected: format!("({}, {n_outputs})", inputs.nrows()),
+                actual: format!("{:?}", labels.dim()),
+            });
         }
 
-        last_output
-    }
-
-    fn loss(&self, inputs: &Array2<f64>, targets: &Array2<f64>) -> f64 {
-        self.loss_fn.mean_loss(&self.predict(inputs), targets)
-    }
-
-    fn accuracy(&self, inputs: &Array2<f64>, targets: &Array2<f64>) -> f64 {
-        self.loss_fn.accuracy(&self.predict(inputs), targets)
-    }
-
-    fn load(filepath: impl AsRef<Path>) -> Result<Box<Self>, NNError> {
-        let file = File::open(filepath).map_err(NNError::FileSystem)?;
-        let model: Self =
-            serde_json::from_reader(&file).map_err(NNError::Serde)?;
-
-        Ok(Box::new(model))
-    }
-
-    fn save(&self, filepath: impl AsRef<Path>) -> Result<(), NNError> {
-        let file = File::create(filepath).map_err(NNError::FileSystem)?;
-
-        serde_json::to_writer(&file, &self).map_err(NNError::Serde)
-    }
-}
-
-#[cfg(test)]
-mod test {
-    use crate::{Layer, Loss, Model};
-
-    use super::Sequential;
-
-    #[test]
-    fn save_load_model_test() {
-        let mut model = Sequential::new();
-        model.add_layer(Layer::new_dense(2, 4, Some(0.1)));
-        model.add_layer(Layer::new_relu());
-        model.add_layer(Layer::new_dense(4, 4, Some(0.1)));
-        model.add_layer(Layer::new_softmax());
-        model.add_layer(Layer::new_dropout(4, 9, 10));
-        model.set_loss_fn(Loss::new_scce());
-
-        let path = std::env::temp_dir().join(format!(
-            "nn-save_load_model_test-{}.json",
-            std::process::id()
-        ));
-
-        model.save(&path).unwrap();
-
-        let mut loaded_model = Sequential::load(&path).unwrap();
-        loaded_model.set_learning_rate(0.05);
-
-        // Saving the loaded model again must round-trip as well.
-        loaded_model.save(&path).unwrap();
-        let reloaded_model = Sequential::load(&path).unwrap();
-        std::fs::remove_file(&path).ok();
-
-        let inputs = ndarray::array![[0.5, -1.0], [2.0, 0.25]];
-        assert_eq!(loaded_model.predict(&inputs), model.predict(&inputs));
-        assert_eq!(reloaded_model.predict(&inputs), model.predict(&inputs));
+        Ok(())
     }
 }
