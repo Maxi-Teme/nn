@@ -6,6 +6,7 @@ use ndarray::{Array2, Axis};
 use ndarray_rand::rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 
+use crate::autograd::{Tensor, no_grad};
 use crate::{Layer, Loss, NNError, Optimizer};
 
 /// A stack of layers trained end to end.
@@ -129,24 +130,39 @@ impl Sequential {
         Ok(serde_json::to_writer(writer, self)?)
     }
 
+    /// All trainable tensors of all layers, in layer order.
+    pub fn params(&self) -> Vec<Tensor> {
+        self.layers.iter().flat_map(Layer::params).collect()
+    }
+
+    /// One training step: forward pass, loss, backward pass, update.
     fn fit_unchecked(&mut self, inputs: Array2<f64>, labels: &Array2<f64>) {
-        let mut output = inputs;
-        for layer in &mut self.layers {
-            output = layer.forward(output);
+        // Forward: build the graph from the inputs to the loss.
+        let mut output = Tensor::new(inputs);
+        for layer in &self.layers {
+            output = layer.forward(&output, true);
         }
+        let loss = self.loss_fn.forward(&output, &Tensor::new(labels.clone()));
 
-        let mut grad = self.loss_fn.backward(&output, labels);
-        for layer in self.layers.iter_mut().rev() {
-            grad = layer.backward(&grad);
+        // Backward: autograd fills in the gradient of every parameter.
+        let params = self.params();
+        for param in &params {
+            param.zero_grad();
         }
+        loss.backward();
 
-        self.optimizer.step(&mut self.layers);
+        // Update: the optimizer moves every parameter against its gradient.
+        self.optimizer.step(&params);
     }
 
     fn predict_unchecked(&self, inputs: Array2<f64>) -> Array2<f64> {
-        self.layers
-            .iter()
-            .fold(inputs, |output, layer| layer.predict(output))
+        no_grad(|| {
+            let mut output = Tensor::new(inputs);
+            for layer in &self.layers {
+                output = layer.forward(&output, false);
+            }
+            output.value().clone()
+        })
     }
 
     /// Checks that the model has layers, that their sizes chain up, and that

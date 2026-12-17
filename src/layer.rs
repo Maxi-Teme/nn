@@ -1,16 +1,21 @@
-use serde::{Deserialize, Serialize};
+//! Layers for [`Sequential`](crate::Sequential).
+//!
+//! A layer is only its forward computation, written with
+//! [`Tensor`] operations. The backward pass is derived by
+//! [autograd](crate::autograd), so there is no `backward` method to write
+//! or get wrong.
 
-use ndarray::{Array1, Array2, Axis};
+use ndarray::Array2;
 use ndarray_rand::RandomExt;
 use ndarray_rand::rand::Rng;
 use ndarray_rand::rand_distr::Uniform;
+use serde::{Deserialize, Serialize};
 
-use crate::functions::{relu, relu_grad, softmax, softmax_grad};
+use crate::autograd::Tensor;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub enum Layer {
-    /// Boxed because it is much larger than the other variants.
-    Dense(Box<Dense>),
+    Dense(Dense),
     Dropout(Dropout),
     ReLU(ReLU),
     Softmax(Softmax),
@@ -18,7 +23,7 @@ pub enum Layer {
 
 impl Layer {
     pub fn new_dense(n_inputs: usize, size: usize) -> Self {
-        Self::Dense(Box::new(Dense::new(n_inputs, size)))
+        Self::Dense(Dense::new(n_inputs, size))
     }
 
     pub fn new_dropout(
@@ -30,44 +35,38 @@ impl Layer {
     }
 
     pub fn new_relu() -> Self {
-        Self::ReLU(ReLU::new())
+        Self::ReLU(ReLU)
     }
 
     pub fn new_softmax() -> Self {
-        Self::Softmax(Softmax::new())
+        Self::Softmax(Softmax)
     }
 
-    pub fn forward(&mut self, inputs: Array2<f64>) -> Array2<f64> {
+    /// Applies the layer to a batch (one sample per row).
+    ///
+    /// `training` switches on behaviour that only applies while training,
+    /// such as dropout.
+    pub fn forward(&self, inputs: &Tensor, training: bool) -> Tensor {
         match self {
             Self::Dense(dense) => dense.forward(inputs),
-            Self::Dropout(dropout) => dropout.forward(inputs),
-            Self::ReLU(relu) => relu.forward(inputs),
-            Self::Softmax(softmax) => softmax.forward(inputs),
+            Self::Dropout(dropout) => dropout.forward(inputs, training),
+            Self::ReLU(_) => inputs.relu(),
+            Self::Softmax(_) => inputs.softmax(),
         }
     }
 
-    pub fn backward(&mut self, dvalues: &Array2<f64>) -> Array2<f64> {
+    /// The trainable tensors of this layer.
+    pub fn params(&self) -> Vec<Tensor> {
         match self {
-            Self::Dense(dense) => dense.backward(dvalues),
-            Self::Dropout(dropout) => dropout.backward(dvalues),
-            Self::ReLU(relu) => relu.backward(dvalues),
-            Self::Softmax(softmax) => softmax.backward(dvalues),
-        }
-    }
-
-    pub fn predict(&self, inputs: Array2<f64>) -> Array2<f64> {
-        match self {
-            Self::Dense(dense) => dense.predict(inputs),
-            Self::Dropout(dropout) => dropout.predict(inputs),
-            Self::ReLU(relu) => relu.predict(inputs),
-            Self::Softmax(softmax) => softmax.predict(inputs),
+            Self::Dense(dense) => dense.params(),
+            Self::Dropout(_) | Self::ReLU(_) | Self::Softmax(_) => vec![],
         }
     }
 
     /// Number of input columns the layer requires, if it is fixed.
     pub fn n_inputs(&self) -> Option<usize> {
         match self {
-            Self::Dense(dense) => Some(dense.weights.nrows()),
+            Self::Dense(dense) => Some(dense.n_inputs()),
             Self::Dropout(dropout) => Some(dropout.n_inputs),
             Self::ReLU(_) | Self::Softmax(_) => None,
         }
@@ -76,84 +75,65 @@ impl Layer {
     /// Number of output columns for `n_inputs` input columns.
     pub fn n_outputs(&self, n_inputs: usize) -> usize {
         match self {
-            Self::Dense(dense) => dense.weights.ncols(),
+            Self::Dense(dense) => dense.n_outputs(),
             Self::Dropout(_) | Self::ReLU(_) | Self::Softmax(_) => n_inputs,
         }
     }
 }
 
-trait Layerable {
-    fn forward(&mut self, inputs: Array2<f64>) -> Array2<f64>;
-
-    fn backward(&mut self, dvalues: &Array2<f64>) -> Array2<f64>;
-
-    fn predict(&self, inputs: Array2<f64>) -> Array2<f64>;
-}
-
-/// dense network layer with weights and biases
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// Fully connected layer: `y = x W + b`.
+///
+/// `W` is `n_inputs x size` and `b` is a `1 x size` row that is broadcast
+/// over the batch.
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Dense {
-    weights: Array2<f64>,
-    biases: Array1<f64>,
-
-    #[serde(skip)]
-    last_inputs: Array2<f64>,
-    #[serde(skip)]
-    dweights: Array2<f64>,
-    #[serde(skip)]
-    dbiases: Array1<f64>,
+    pub weights: Tensor,
+    pub biases: Tensor,
 }
 
 impl Dense {
+    /// Weights are drawn uniformly from `±1/sqrt(n_inputs)`, biases start at
+    /// zero.
+    ///
+    /// The scale keeps the output variance roughly independent of the
+    /// number of inputs, so deep stacks neither blow up nor fade out at the
+    /// start of training.
     pub fn new(n_inputs: usize, size: usize) -> Self {
+        let bound = 1.0 / (n_inputs as f64).sqrt();
+        let weights = Array2::random(
+            (n_inputs, size),
+            Uniform::new_inclusive(-bound, bound).expect("finite bound"),
+        );
         Self {
-            weights: Array2::<f64>::random(
-                (n_inputs, size),
-                Uniform::new(-1.0, 1.0).unwrap(),
-            ),
-            biases: Array1::<f64>::zeros(size),
-
-            last_inputs: Array2::<f64>::zeros((0, 0)),
-            dweights: Array2::<f64>::zeros((0, 0)),
-            dbiases: Array1::<f64>::zeros(0),
+            weights: Tensor::param(weights),
+            biases: Tensor::param(Array2::zeros((1, size))),
         }
     }
 
-    /// Parameters together with their gradients from the last `backward`:
-    /// `(weights, dweights, biases, dbiases)`.
-    pub(crate) fn params_and_grads(
-        &mut self,
-    ) -> (
-        &mut Array2<f64>,
-        &Array2<f64>,
-        &mut Array1<f64>,
-        &Array1<f64>,
-    ) {
-        (
-            &mut self.weights,
-            &self.dweights,
-            &mut self.biases,
-            &self.dbiases,
-        )
+    pub fn forward(&self, inputs: &Tensor) -> Tensor {
+        inputs.matmul(&self.weights).add(&self.biases)
+    }
+
+    pub fn params(&self) -> Vec<Tensor> {
+        vec![self.weights.clone(), self.biases.clone()]
+    }
+
+    pub fn n_inputs(&self) -> usize {
+        self.weights.shape().0
+    }
+
+    pub fn n_outputs(&self) -> usize {
+        self.weights.shape().1
     }
 }
 
-impl Layerable for Dense {
-    fn forward(&mut self, inputs: Array2<f64>) -> Array2<f64> {
-        self.last_inputs = inputs;
-
-        self.last_inputs.dot(&self.weights) + &self.biases
-    }
-
-    fn backward(&mut self, dvalues: &Array2<f64>) -> Array2<f64> {
-        self.dweights = self.last_inputs.t().dot(dvalues);
-        self.dbiases = dvalues.sum_axis(Axis(0));
-
-        dvalues.dot(&self.weights.t())
-    }
-
-    fn predict(&self, inputs: Array2<f64>) -> Array2<f64> {
-        inputs.dot(&self.weights) + &self.biases
+/// A copy with its own parameters (cloning a [`Tensor`] would share them).
+impl Clone for Dense {
+    fn clone(&self) -> Self {
+        Self {
+            weights: self.weights.deep_copy(),
+            biases: self.biases.deep_copy(),
+        }
     }
 }
 
@@ -162,15 +142,11 @@ impl Layerable for Dense {
 /// During training every input is zeroed with probability
 /// `p = numerator / denominator` and the surviving inputs are scaled by
 /// `1 / (1 - p)`, so the expected activation stays the same. At inference
-/// (`predict`) the layer is therefore the identity.
+/// the layer is therefore the identity.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Dropout {
     n_inputs: usize,
     frac: (u32, u32),
-
-    /// Mask of the last forward pass, one entry per input element.
-    #[serde(skip)]
-    mask: Array2<f64>,
 }
 
 impl Dropout {
@@ -188,8 +164,22 @@ impl Dropout {
         Self {
             n_inputs,
             frac: (numerator, denominator),
-            mask: Array2::zeros((0, 0)),
         }
+    }
+
+    /// Multiplies by a random constant mask. The mask is a constant tensor,
+    /// so autograd routes the gradient through the kept entries only.
+    pub fn forward(&self, inputs: &Tensor, training: bool) -> Tensor {
+        assert_eq!(
+            inputs.shape().1,
+            self.n_inputs,
+            "Dropout layer expected {} inputs",
+            self.n_inputs
+        );
+        if !training {
+            return inputs.clone();
+        }
+        inputs.mul(&Tensor::new(self.new_mask(inputs.shape())))
     }
 
     fn new_mask(&self, shape: (usize, usize)) -> Array2<f64> {
@@ -208,84 +198,10 @@ impl Dropout {
     }
 }
 
-impl Layerable for Dropout {
-    fn forward(&mut self, inputs: Array2<f64>) -> Array2<f64> {
-        assert_eq!(
-            inputs.ncols(),
-            self.n_inputs,
-            "Dropout layer expected {} inputs",
-            self.n_inputs
-        );
-        self.mask = self.new_mask(inputs.dim());
-
-        inputs * &self.mask
-    }
-
-    fn backward(&mut self, dvalues: &Array2<f64>) -> Array2<f64> {
-        dvalues * &self.mask
-    }
-
-    fn predict(&self, inputs: Array2<f64>) -> Array2<f64> {
-        inputs
-    }
-}
-
-/// rectified linear activation function layer
+/// Rectified linear activation: `max(x, 0)`.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub struct ReLU {
-    #[serde(skip)]
-    last_inputs: Array2<f64>,
-}
+pub struct ReLU;
 
-impl ReLU {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl Layerable for ReLU {
-    fn forward(&mut self, inputs: Array2<f64>) -> Array2<f64> {
-        self.last_inputs = inputs;
-
-        relu(&self.last_inputs)
-    }
-
-    fn backward(&mut self, dvalues: &Array2<f64>) -> Array2<f64> {
-        relu_grad(&self.last_inputs, dvalues)
-    }
-
-    fn predict(&self, inputs: Array2<f64>) -> Array2<f64> {
-        relu(&inputs)
-    }
-}
-
-/// Softmax activation function layer
+/// Softmax activation over every row.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub struct Softmax {
-    /// Softmax outputs of the last forward pass; the Jacobian is built from
-    /// these, not from the inputs.
-    #[serde(skip)]
-    last_outputs: Array2<f64>,
-}
-
-impl Softmax {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl Layerable for Softmax {
-    fn forward(&mut self, inputs: Array2<f64>) -> Array2<f64> {
-        self.last_outputs = softmax(&inputs);
-
-        self.last_outputs.clone()
-    }
-
-    fn backward(&mut self, dvalues: &Array2<f64>) -> Array2<f64> {
-        softmax_grad(&self.last_outputs, dvalues)
-    }
-
-    fn predict(&self, inputs: Array2<f64>) -> Array2<f64> {
-        softmax(&inputs)
-    }
-}
+pub struct Softmax;

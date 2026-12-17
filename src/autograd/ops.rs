@@ -1,0 +1,445 @@
+//! Every differentiable operation: its forward computation (a method on
+//! [`Tensor`]) and its backward rule (a branch of [`Op::backward`]).
+//!
+//! # How to read a backward rule
+//!
+//! Say an op computes `y = f(a, b)` and the loss is `L`. The backward pass
+//! hands the op `grad = dL/dy` (same shape as `y`). The op must return
+//! `dL/da` and `dL/db`. By the chain rule, `dL/da = dL/dy * dy/da`, so each
+//! rule is "the incoming gradient times the local derivative", written
+//! with matrix operations so that it works for a whole batch at once.
+//!
+//! # Adding an operation
+//!
+//! 1. Add a variant to [`Op`] holding the inputs (and anything the
+//!    backward rule needs that it cannot recompute from the output).
+//! 2. Add a method on [`Tensor`] that computes the value and calls
+//!    [`Tensor::from_op`].
+//! 3. Add its backward rule to [`Op::backward`] and its inputs to
+//!    [`Op::inputs`].
+//! 4. Test it with [`check_gradients`](super::check_gradients).
+
+use ndarray::{Array2, Axis, Zip};
+
+use super::Tensor;
+
+/// How a tensor was computed. Holds handles to the inputs, which keeps
+/// them alive as long as the result is.
+pub(super) enum Op {
+    /// A parameter or constant: nothing to differentiate further.
+    Leaf,
+
+    // Element-wise arithmetic with broadcasting.
+    Add(Tensor, Tensor),
+    Sub(Tensor, Tensor),
+    Mul(Tensor, Tensor),
+    Div(Tensor, Tensor),
+    Scale(Tensor, f64),
+    Powf(Tensor, f64),
+
+    // Linear algebra.
+    MatMul(Tensor, Tensor),
+    Transpose(Tensor),
+
+    // Element-wise functions.
+    Exp(Tensor),
+    Ln(Tensor),
+    Relu(Tensor),
+    Sigmoid(Tensor),
+    Tanh(Tensor),
+    Clamp(Tensor, f64, f64),
+
+    // Reductions.
+    Sum(Tensor),
+    SumRows(Tensor),
+    SumCols(Tensor),
+
+    // Row-wise normalizations.
+    Softmax(Tensor),
+    LogSoftmax(Tensor),
+}
+
+impl Op {
+    /// Short name for `Debug` output.
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::Leaf => "leaf",
+            Self::Add(..) => "add",
+            Self::Sub(..) => "sub",
+            Self::Mul(..) => "mul",
+            Self::Div(..) => "div",
+            Self::Scale(..) => "scale",
+            Self::Powf(..) => "powf",
+            Self::MatMul(..) => "matmul",
+            Self::Transpose(..) => "transpose",
+            Self::Exp(..) => "exp",
+            Self::Ln(..) => "ln",
+            Self::Relu(..) => "relu",
+            Self::Sigmoid(..) => "sigmoid",
+            Self::Tanh(..) => "tanh",
+            Self::Clamp(..) => "clamp",
+            Self::Sum(..) => "sum",
+            Self::SumRows(..) => "sum_rows",
+            Self::SumCols(..) => "sum_cols",
+            Self::Softmax(..) => "softmax",
+            Self::LogSoftmax(..) => "log_softmax",
+        }
+    }
+
+    /// The tensors this op read.
+    pub(super) fn inputs(&self) -> Vec<&Tensor> {
+        match self {
+            Self::Leaf => vec![],
+            Self::Add(a, b)
+            | Self::Sub(a, b)
+            | Self::Mul(a, b)
+            | Self::Div(a, b)
+            | Self::MatMul(a, b) => vec![a, b],
+            Self::Scale(x, _)
+            | Self::Powf(x, _)
+            | Self::Transpose(x)
+            | Self::Exp(x)
+            | Self::Ln(x)
+            | Self::Relu(x)
+            | Self::Sigmoid(x)
+            | Self::Tanh(x)
+            | Self::Clamp(x, ..)
+            | Self::Sum(x)
+            | Self::SumRows(x)
+            | Self::SumCols(x)
+            | Self::Softmax(x)
+            | Self::LogSoftmax(x) => vec![x],
+        }
+    }
+
+    /// The inputs, by value. Used to free a graph without recursion.
+    pub(super) fn into_inputs(self) -> Vec<Tensor> {
+        self.inputs().into_iter().cloned().collect()
+    }
+
+    /// The chain rule for this op: given `grad = dL/dy` and the output
+    /// `y`, returns `dL/dx` for every input `x` that requires a gradient.
+    pub(super) fn backward(
+        &self,
+        grad: &Array2<f64>,
+        y: &Array2<f64>,
+    ) -> Vec<(Tensor, Array2<f64>)> {
+        let mut grads = Vec::new();
+        // Only spend work on inputs that need a gradient.
+        let mut push = |x: &'_ Tensor, g: &dyn Fn() -> Array2<f64>| {
+            if x.requires_grad() {
+                grads.push((x.clone(), g()));
+            }
+        };
+
+        match self {
+            Self::Leaf => {}
+
+            // y = a + b: dy/da = 1, dy/db = 1. If an input was broadcast
+            // (e.g. a bias row added to every sample), its gradient is the
+            // sum over the copies.
+            Self::Add(a, b) => {
+                push(a, &|| unbroadcast(grad.clone(), a.shape()));
+                push(b, &|| unbroadcast(grad.clone(), b.shape()));
+            }
+            // y = a - b: dy/da = 1, dy/db = -1.
+            Self::Sub(a, b) => {
+                push(a, &|| unbroadcast(grad.clone(), a.shape()));
+                push(b, &|| unbroadcast(-grad, b.shape()));
+            }
+            // y = a * b: dy/da = b, dy/db = a.
+            Self::Mul(a, b) => {
+                push(a, &|| unbroadcast(grad * &*b.value(), a.shape()));
+                push(b, &|| unbroadcast(grad * &*a.value(), b.shape()));
+            }
+            // y = a / b: dy/da = 1/b, dy/db = -a/b^2 = -y/b.
+            Self::Div(a, b) => {
+                push(a, &|| unbroadcast(grad / &*b.value(), a.shape()));
+                push(b, &|| unbroadcast(-(grad * y) / &*b.value(), b.shape()));
+            }
+            // y = c * x: dy/dx = c.
+            Self::Scale(x, c) => push(x, &|| grad * *c),
+            // y = x^p: dy/dx = p * x^(p-1).
+            Self::Powf(x, p) => {
+                push(x, &|| grad * &x.value().mapv(|v| p * v.powf(p - 1.0)))
+            }
+
+            // Y = A B, with A (n x k), B (k x m), Y (n x m).
+            // Y_ij = sum_l A_il B_lj, so dL/dA_il = sum_j dL/dY_ij B_lj,
+            // which is the matrix product G Bᵀ. Likewise dL/dB = Aᵀ G.
+            Self::MatMul(a, b) => {
+                push(a, &|| grad.dot(&b.value().t()));
+                push(b, &|| a.value().t().dot(grad));
+            }
+            // Transposing just moves entries around; move the gradient back.
+            Self::Transpose(x) => push(x, &|| grad.t().to_owned()),
+
+            // y = e^x: dy/dx = e^x = y.
+            Self::Exp(x) => push(x, &|| grad * y),
+            // y = ln x: dy/dx = 1/x.
+            Self::Ln(x) => push(x, &|| grad / &*x.value()),
+            // y = max(x, 0): dy/dx = 1 where x > 0, else 0.
+            Self::Relu(x) => push(x, &|| {
+                let mut g = grad.clone();
+                Zip::from(&mut g).and(&*x.value()).for_each(|g, &x| {
+                    if x <= 0.0 {
+                        *g = 0.0;
+                    }
+                });
+                g
+            }),
+            // y = 1 / (1 + e^-x): dy/dx = y (1 - y).
+            Self::Sigmoid(x) => push(x, &|| grad * &y.mapv(|y| y * (1.0 - y))),
+            // y = tanh x: dy/dx = 1 - y^2.
+            Self::Tanh(x) => push(x, &|| grad * &y.mapv(|y| 1.0 - y * y)),
+            // y = clamp(x, lo, hi): dy/dx = 1 inside the range, 0 where the
+            // value was cut off (moving x there does not move y).
+            Self::Clamp(x, lo, hi) => push(x, &|| {
+                let mut g = grad.clone();
+                Zip::from(&mut g).and(&*x.value()).for_each(|g, &x| {
+                    if x < *lo || x > *hi {
+                        *g = 0.0;
+                    }
+                });
+                g
+            }),
+
+            // y = sum of all x_ij: every entry contributes with slope 1.
+            Self::Sum(x) => {
+                push(x, &|| Array2::from_elem(x.shape(), grad[(0, 0)]))
+            }
+            // y_i = sum_j x_ij: every entry of row i gets grad_i.
+            Self::SumRows(x) => push(x, &|| {
+                grad.broadcast(x.shape()).expect("column").to_owned()
+            }),
+            // y_j = sum_i x_ij: every entry of column j gets grad_j.
+            Self::SumCols(x) => {
+                push(x, &|| grad.broadcast(x.shape()).expect("row").to_owned())
+            }
+
+            // Per row, y = softmax(x) has Jacobian dy_i/dx_j = y_i (δ_ij -
+            // y_j). Multiplying the incoming gradient g by it gives
+            // dL/dx = y * (g - sum(g * y)), without building the matrix.
+            Self::Softmax(x) => push(x, &|| {
+                let dot = (grad * y).sum_axis(Axis(1)).insert_axis(Axis(1));
+                y * &(grad - &dot)
+            }),
+            // Per row, y = x - ln(sum e^x) has dy_i/dx_j = δ_ij - softmax_j,
+            // so dL/dx = g - softmax(x) * sum(g).
+            Self::LogSoftmax(x) => push(x, &|| {
+                let softmax = y.mapv(f64::exp);
+                let total = grad.sum_axis(Axis(1)).insert_axis(Axis(1));
+                grad - &(softmax * &total)
+            }),
+        }
+
+        grads
+    }
+}
+
+/// Sums `grad` down to `shape`, undoing a broadcast.
+///
+/// If a `1 x m` bias was added to an `n x m` batch, the forward pass used
+/// the same bias for every row. Each copy passes its gradient back, so the
+/// bias gets the sum over the rows.
+fn unbroadcast(mut grad: Array2<f64>, shape: (usize, usize)) -> Array2<f64> {
+    if shape.0 == 1 && grad.nrows() != 1 {
+        grad = grad.sum_axis(Axis(0)).insert_axis(Axis(0));
+    }
+    if shape.1 == 1 && grad.ncols() != 1 {
+        grad = grad.sum_axis(Axis(1)).insert_axis(Axis(1));
+    }
+    grad
+}
+
+/// Shape of `a op b` under broadcasting: each dimension must match or be 1
+/// in one of the two.
+fn broadcast_shape(
+    op: &str,
+    a: (usize, usize),
+    b: (usize, usize),
+) -> (usize, usize) {
+    let dim = |x: usize, y: usize| match (x, y) {
+        _ if x == y => x,
+        (1, y) => y,
+        (x, 1) => x,
+        _ => panic!("{op}: shapes {a:?} and {b:?} cannot be broadcast"),
+    };
+    (dim(a.0, b.0), dim(a.1, b.1))
+}
+
+/// Applies an element-wise binary function with broadcasting.
+fn zip_broadcast(
+    op: &str,
+    a: &Array2<f64>,
+    b: &Array2<f64>,
+    f: impl Fn(f64, f64) -> f64,
+) -> Array2<f64> {
+    let shape = broadcast_shape(op, a.dim(), b.dim());
+    let a = a.broadcast(shape).expect("checked");
+    let b = b.broadcast(shape).expect("checked");
+    Zip::from(&a).and(&b).map_collect(|&a, &b| f(a, b))
+}
+
+/// Forward computations. Each builds the output value and records the op.
+impl Tensor {
+    /// Element-wise `self + other`. Shapes broadcast: a `1 x m` row is
+    /// added to every row, an `n x 1` column to every column, a `1 x 1` to
+    /// everything.
+    pub fn add(&self, other: &Tensor) -> Tensor {
+        let value =
+            zip_broadcast("add", &self.value(), &other.value(), |a, b| a + b);
+        Tensor::from_op(value, Op::Add(self.clone(), other.clone()))
+    }
+
+    /// Element-wise `self - other`, with broadcasting.
+    pub fn sub(&self, other: &Tensor) -> Tensor {
+        let value =
+            zip_broadcast("sub", &self.value(), &other.value(), |a, b| a - b);
+        Tensor::from_op(value, Op::Sub(self.clone(), other.clone()))
+    }
+
+    /// Element-wise `self * other`, with broadcasting.
+    pub fn mul(&self, other: &Tensor) -> Tensor {
+        let value =
+            zip_broadcast("mul", &self.value(), &other.value(), |a, b| a * b);
+        Tensor::from_op(value, Op::Mul(self.clone(), other.clone()))
+    }
+
+    /// Element-wise `self / other`, with broadcasting.
+    pub fn div(&self, other: &Tensor) -> Tensor {
+        let value =
+            zip_broadcast("div", &self.value(), &other.value(), |a, b| a / b);
+        Tensor::from_op(value, Op::Div(self.clone(), other.clone()))
+    }
+
+    /// `c * self`.
+    pub fn scale(&self, c: f64) -> Tensor {
+        let value = &*self.value() * c;
+        Tensor::from_op(value, Op::Scale(self.clone(), c))
+    }
+
+    /// `-self`.
+    pub fn neg(&self) -> Tensor {
+        self.scale(-1.0)
+    }
+
+    /// `self + c` for a constant `c`.
+    pub fn add_scalar(&self, c: f64) -> Tensor {
+        self.add(&Tensor::scalar(c))
+    }
+
+    /// Element-wise `self^p`.
+    pub fn powf(&self, p: f64) -> Tensor {
+        let value = self.value().mapv(|v| v.powf(p));
+        Tensor::from_op(value, Op::Powf(self.clone(), p))
+    }
+
+    /// Matrix product: `(n x k) . (k x m) -> (n x m)`.
+    pub fn matmul(&self, other: &Tensor) -> Tensor {
+        let (a, b) = (self.value(), other.value());
+        assert_eq!(
+            a.ncols(),
+            b.nrows(),
+            "matmul: shapes {:?} and {:?} do not chain",
+            a.dim(),
+            b.dim()
+        );
+        let value = a.dot(&*b);
+        drop((a, b));
+        Tensor::from_op(value, Op::MatMul(self.clone(), other.clone()))
+    }
+
+    /// Transpose: `(n x m) -> (m x n)`.
+    pub fn t(&self) -> Tensor {
+        let value = self.value().t().to_owned();
+        Tensor::from_op(value, Op::Transpose(self.clone()))
+    }
+
+    /// Element-wise `e^self`.
+    pub fn exp(&self) -> Tensor {
+        let value = self.value().mapv(f64::exp);
+        Tensor::from_op(value, Op::Exp(self.clone()))
+    }
+
+    /// Element-wise natural logarithm.
+    pub fn ln(&self) -> Tensor {
+        let value = self.value().mapv(f64::ln);
+        Tensor::from_op(value, Op::Ln(self.clone()))
+    }
+
+    /// Element-wise `max(self, 0)`.
+    pub fn relu(&self) -> Tensor {
+        let value = self.value().mapv(|v| v.max(0.0));
+        Tensor::from_op(value, Op::Relu(self.clone()))
+    }
+
+    /// Element-wise logistic function `1 / (1 + e^-x)`.
+    pub fn sigmoid(&self) -> Tensor {
+        let value = self.value().mapv(|v| 1.0 / (1.0 + (-v).exp()));
+        Tensor::from_op(value, Op::Sigmoid(self.clone()))
+    }
+
+    /// Element-wise hyperbolic tangent.
+    pub fn tanh(&self) -> Tensor {
+        let value = self.value().mapv(f64::tanh);
+        Tensor::from_op(value, Op::Tanh(self.clone()))
+    }
+
+    /// Element-wise clamp into `[lo, hi]`. The gradient is zero where a
+    /// value was cut off.
+    pub fn clamp(&self, lo: f64, hi: f64) -> Tensor {
+        let value = self.value().mapv(|v| v.clamp(lo, hi));
+        Tensor::from_op(value, Op::Clamp(self.clone(), lo, hi))
+    }
+
+    /// Sum of all entries, as a 1x1 tensor.
+    pub fn sum(&self) -> Tensor {
+        let value = Array2::from_elem((1, 1), self.value().sum());
+        Tensor::from_op(value, Op::Sum(self.clone()))
+    }
+
+    /// Mean of all entries, as a 1x1 tensor.
+    pub fn mean(&self) -> Tensor {
+        let (rows, cols) = self.shape();
+        self.sum().scale(1.0 / (rows * cols) as f64)
+    }
+
+    /// Sum of every row: `(n x m) -> (n x 1)`.
+    pub fn sum_rows(&self) -> Tensor {
+        let value = self.value().sum_axis(Axis(1)).insert_axis(Axis(1));
+        Tensor::from_op(value, Op::SumRows(self.clone()))
+    }
+
+    /// Mean of every row: `(n x m) -> (n x 1)`.
+    pub fn mean_rows(&self) -> Tensor {
+        self.sum_rows().scale(1.0 / self.shape().1 as f64)
+    }
+
+    /// Sum of every column: `(n x m) -> (1 x m)`.
+    pub fn sum_cols(&self) -> Tensor {
+        let value = self.value().sum_axis(Axis(0)).insert_axis(Axis(0));
+        Tensor::from_op(value, Op::SumCols(self.clone()))
+    }
+
+    /// Softmax of every row: `e^x_i / sum_j e^x_j`. Rows become
+    /// probability distributions.
+    pub fn softmax(&self) -> Tensor {
+        let value = crate::functions::softmax(&self.value());
+        Tensor::from_op(value, Op::Softmax(self.clone()))
+    }
+
+    /// Logarithm of the softmax of every row, computed without overflow as
+    /// `x_i - max - ln(sum_j e^(x_j - max))`. Use it for cross-entropy
+    /// instead of `softmax().ln()`, which underflows for confident
+    /// predictions.
+    pub fn log_softmax(&self) -> Tensor {
+        let mut value = self.value().clone();
+        for mut row in value.rows_mut() {
+            let max = row.fold(f64::NEG_INFINITY, |acc, &v| acc.max(v));
+            let log_sum = row.mapv(|v| (v - max).exp()).sum().ln();
+            row.mapv_inplace(|v| v - max - log_sum);
+        }
+        Tensor::from_op(value, Op::LogSoftmax(self.clone()))
+    }
+}
