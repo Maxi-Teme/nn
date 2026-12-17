@@ -71,12 +71,15 @@ used in similar contexts end up as nearby vectors. On Poincaré, after
 
 Example: `cargo run --release --example embeddings [corpus]`.
 
-### 4. Attention and the transformer block
+### 4. Attention and the transformer block ✅
 
-Layer normalization, (multi-head, causal) self-attention, the feed-forward
-block, residual connections, and a transformer block built from them.
-Example: a tiny character-level model trained on the corpus that writes
-text in its style.
+Layer normalization, multi-head causal self-attention, the feed-forward
+block, residual connections, and a transformer block built from them
+(`src/modules/`), plus a small GPT-style language model
+(`src/language_model.rs`). Example: a character-level model trained on the
+corpus that writes text in its style.
+
+Example: `cargo run --release --example char_transformer [corpus]`.
 
 ### 5. Retrieval encoder
 

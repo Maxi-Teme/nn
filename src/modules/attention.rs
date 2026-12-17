@@ -1,0 +1,126 @@
+use ndarray::Array2;
+use serde::{Deserialize, Serialize};
+
+use crate::Dense;
+use crate::autograd::Tensor;
+
+/// Multi-head self-attention (Vaswani et al., 2017).
+///
+/// # What it does
+///
+/// Every position in a sequence looks at the other positions and takes in
+/// information from the ones that are relevant to it. Each position emits
+/// three vectors, computed from its own input by learned matrices:
+///
+/// - a **query**: what am I looking for?
+/// - a **key**: what do I contain?
+/// - a **value**: what do I pass on if someone attends to me?
+///
+/// The relevance of position `j` to position `i` is the dot product
+/// `q_i · k_j`, scaled by `1/sqrt(d)` so the scores do not grow with the
+/// vector length. A softmax over `j` turns the scores into weights that
+/// sum to 1, and the output for `i` is the weighted sum of the values:
+///
+/// ```text
+/// Attention(Q, K, V) = softmax(Q Kᵀ / sqrt(d) + mask) V
+/// ```
+///
+/// With a **causal** mask, position `i` may only look at positions
+/// `j <= i`: the mask is `-inf` above the diagonal, which the softmax turns
+/// into weight 0. A model predicting the next token must not peek at it.
+///
+/// **Multiple heads** split the vectors into `n_heads` slices and run
+/// attention on each slice independently, so different heads can track
+/// different relations (the previous word, the subject of the sentence,
+/// a matching bracket). Their outputs are concatenated and mixed by a final
+/// linear layer.
+///
+/// # Shapes
+///
+/// The input holds `batch` sequences of `seq_len` positions as stacked
+/// rows: `(batch * seq_len) x dim`. Attention runs per sequence, so no
+/// sequence ever sees another.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MultiHeadAttention {
+    pub n_heads: usize,
+    pub query: Dense,
+    pub key: Dense,
+    pub value: Dense,
+    pub output: Dense,
+}
+
+impl MultiHeadAttention {
+    /// # Panics
+    ///
+    /// Panics unless `dim` is a multiple of `n_heads`.
+    pub fn new(dim: usize, n_heads: usize) -> Self {
+        assert!(
+            n_heads > 0 && dim % n_heads == 0,
+            "dim {dim} must be a multiple of n_heads {n_heads}"
+        );
+        Self {
+            n_heads,
+            query: Dense::new(dim, dim),
+            key: Dense::new(dim, dim),
+            value: Dense::new(dim, dim),
+            output: Dense::new(dim, dim),
+        }
+    }
+
+    /// `x` is `(batch * seq_len) x dim`; returns the same shape.
+    pub fn forward(&self, x: &Tensor, seq_len: usize, causal: bool) -> Tensor {
+        let (rows, dim) = x.shape();
+        assert!(
+            seq_len > 0 && rows % seq_len == 0,
+            "{rows} rows are not whole sequences of length {seq_len}"
+        );
+        let head_dim = dim / self.n_heads;
+        let scale = 1.0 / (head_dim as f64).sqrt();
+        let mask = Tensor::new(attention_mask(seq_len, causal));
+
+        // All queries, keys and values at once: one matrix product each.
+        let q = self.query.forward(x);
+        let k = self.key.forward(x);
+        let v = self.value.forward(x);
+
+        let mut sequences = Vec::with_capacity(rows / seq_len);
+        for start in (0..rows).step_by(seq_len) {
+            let positions = start..start + seq_len;
+            let mut heads = Vec::with_capacity(self.n_heads);
+            for head in 0..self.n_heads {
+                let cols = head * head_dim..(head + 1) * head_dim;
+                let q = q.slice(positions.clone(), cols.clone());
+                let k = k.slice(positions.clone(), cols.clone());
+                let v = v.slice(positions.clone(), cols);
+
+                // seq_len x seq_len: row i holds how much i attends to j.
+                let weights =
+                    q.matmul(&k.t()).scale(scale).add(&mask).softmax();
+                heads.push(weights.matmul(&v)); // seq_len x head_dim
+            }
+            sequences.push(Tensor::concat_cols(&heads));
+        }
+
+        self.output.forward(&Tensor::concat_rows(&sequences))
+    }
+
+    pub fn params(&self) -> Vec<Tensor> {
+        [&self.query, &self.key, &self.value, &self.output]
+            .iter()
+            .flat_map(|dense| dense.params())
+            .collect()
+    }
+}
+
+/// `seq_len x seq_len` matrix added to the attention scores: 0 where
+/// attention is allowed, `-inf` where it is not (above the diagonal, if
+/// `causal`).
+pub fn attention_mask(seq_len: usize, causal: bool) -> Array2<f64> {
+    Array2::from_shape_fn((seq_len, seq_len), |(i, j)| {
+        if causal && j > i {
+            f64::NEG_INFINITY
+        } else {
+            0.0
+        }
+    })
+}

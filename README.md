@@ -30,6 +30,9 @@ Apple's Accelerate framework, which is much faster on Apple Silicon.
   headers stripped) and a byte-level BPE tokenizer
 - Embeddings: an `Embedding` lookup module and word2vec (skip-gram with
   negative sampling) with nearest-neighbour search
+- Transformer modules: `LayerNorm`, `MultiHeadAttention` (causal or
+  not), `FeedForward`, `TransformerBlock`
+- `TransformerLm`: a small GPT-style language model with sampling
 - Save and load models as JSON
 - Helpers: one-hot encoding, spiral test data
 
@@ -83,6 +86,7 @@ assert_eq!(*w.grad().unwrap(), array![[12.0, 16.0]]); // 2 * 2 * x
 cargo run --example autograd_basics        # autograd step by step
 cargo run --release --example optimizers   # SGD vs. momentum vs. Adam
 cargo run --release --example embeddings [corpus]  # BPE + word2vec
+cargo run --release --example char_transformer [corpus]  # tiny GPT
 cargo run --release --example nnfs         # spiral data with Sequential
 cargo run --release --example nnfs_manual  # same network, gradients by hand
 cargo run --release --example mnist        # needs the data below

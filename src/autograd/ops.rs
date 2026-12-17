@@ -19,7 +19,9 @@
 //!    [`Op::inputs`].
 //! 4. Test it with [`check_gradients`](super::check_gradients).
 
-use ndarray::{Array2, Axis, Zip};
+use std::ops::Range;
+
+use ndarray::{Array2, Axis, Zip, concatenate, s};
 
 use super::Tensor;
 
@@ -64,6 +66,19 @@ pub(super) enum Op {
         table: Tensor,
         indices: Vec<usize>,
     },
+    Slice {
+        input: Tensor,
+        rows: Range<usize>,
+        cols: Range<usize>,
+    },
+    ConcatRows(Vec<Tensor>),
+    ConcatCols(Vec<Tensor>),
+
+    // Losses.
+    CrossEntropy {
+        logits: Tensor,
+        targets: Vec<usize>,
+    },
 }
 
 impl Op {
@@ -92,6 +107,10 @@ impl Op {
             Self::Softmax(..) => "softmax",
             Self::LogSoftmax(..) => "log_softmax",
             Self::GatherRows { .. } => "gather_rows",
+            Self::Slice { .. } => "slice",
+            Self::ConcatRows(..) => "concat_rows",
+            Self::ConcatCols(..) => "concat_cols",
+            Self::CrossEntropy { .. } => "cross_entropy",
         }
     }
 
@@ -120,6 +139,11 @@ impl Op {
             | Self::Softmax(x)
             | Self::LogSoftmax(x) => vec![x],
             Self::GatherRows { table, .. } => vec![table],
+            Self::Slice { input, .. } => vec![input],
+            Self::ConcatRows(parts) | Self::ConcatCols(parts) => {
+                parts.iter().collect()
+            }
+            Self::CrossEntropy { logits, .. } => vec![logits],
         }
     }
 
@@ -257,6 +281,47 @@ impl Op {
                     target += &row;
                 }
                 g
+            }),
+
+            // A slice passes its gradient back to the region it came from;
+            // the rest of the input did not affect the output.
+            Self::Slice { input, rows, cols } => push(input, &|| {
+                let mut g = Array2::zeros(input.shape());
+                g.slice_mut(s![rows.clone(), cols.clone()]).assign(grad);
+                g
+            }),
+            // Concatenation is the reverse: cut the gradient into the pieces
+            // that came from each part.
+            Self::ConcatRows(parts) => {
+                let mut start = 0;
+                for part in parts {
+                    let rows = part.shape().0;
+                    let end = start + rows;
+                    push(part, &|| grad.slice(s![start..end, ..]).to_owned());
+                    start = end;
+                }
+            }
+            Self::ConcatCols(parts) => {
+                let mut start = 0;
+                for part in parts {
+                    let cols = part.shape().1;
+                    let end = start + cols;
+                    push(part, &|| grad.slice(s![.., start..end]).to_owned());
+                    start = end;
+                }
+            }
+
+            // loss = mean over rows of -log_softmax(logits)[target]. The
+            // famous result: d loss / d logits = (softmax - one_hot) / n.
+            // The probabilities are recomputed from the logits.
+            Self::CrossEntropy { logits, targets } => push(logits, &|| {
+                let n = targets.len() as f64;
+                let mut g = crate::functions::softmax(&logits.value());
+                for (mut row, &target) in g.rows_mut().into_iter().zip(targets)
+                {
+                    row[target] -= 1.0;
+                }
+                g * (grad[(0, 0)] / n)
             }),
         }
 
@@ -500,6 +565,98 @@ impl Tensor {
             Op::GatherRows {
                 table: self.clone(),
                 indices: indices.to_vec(),
+            },
+        )
+    }
+
+    /// The block `rows x cols` of `self`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a range is out of bounds.
+    pub fn slice(&self, rows: Range<usize>, cols: Range<usize>) -> Tensor {
+        let value = self
+            .value()
+            .slice(s![rows.clone(), cols.clone()])
+            .to_owned();
+        Tensor::from_op(
+            value,
+            Op::Slice {
+                input: self.clone(),
+                rows,
+                cols,
+            },
+        )
+    }
+
+    /// Rows `rows` of `self`, all columns.
+    pub fn slice_rows(&self, rows: Range<usize>) -> Tensor {
+        self.slice(rows, 0..self.shape().1)
+    }
+
+    /// Columns `cols` of `self`, all rows.
+    pub fn slice_cols(&self, cols: Range<usize>) -> Tensor {
+        self.slice(0..self.shape().0, cols)
+    }
+
+    /// Stacks tensors with the same number of columns on top of each other.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `parts` is empty or the column counts differ.
+    pub fn concat_rows(parts: &[Tensor]) -> Tensor {
+        let values: Vec<_> = parts.iter().map(|p| p.value()).collect();
+        let views: Vec<_> = values.iter().map(|v| v.view()).collect();
+        let value = concatenate(Axis(0), &views)
+            .expect("concat_rows: parts need the same number of columns");
+        drop(views);
+        drop(values);
+        Tensor::from_op(value, Op::ConcatRows(parts.to_vec()))
+    }
+
+    /// Puts tensors with the same number of rows side by side.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `parts` is empty or the row counts differ.
+    pub fn concat_cols(parts: &[Tensor]) -> Tensor {
+        let values: Vec<_> = parts.iter().map(|p| p.value()).collect();
+        let views: Vec<_> = values.iter().map(|v| v.view()).collect();
+        let value = concatenate(Axis(1), &views)
+            .expect("concat_cols: parts need the same number of rows");
+        drop(views);
+        drop(values);
+        Tensor::from_op(value, Op::ConcatCols(parts.to_vec()))
+    }
+
+    /// Mean cross-entropy of `self` as logits (one row per sample) against
+    /// class indices: `mean_i -ln softmax(row_i)[targets[i]]`. A 1x1
+    /// tensor.
+    ///
+    /// The same as `log_softmax`, picking the target entries and averaging,
+    /// but in one step with the simple gradient `(softmax - one_hot) / n`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is not one target per row or a target is out of
+    /// range.
+    pub fn cross_entropy(&self, targets: &[usize]) -> Tensor {
+        let logits = self.value();
+        assert_eq!(targets.len(), logits.nrows(), "one target per row");
+        let mut total = 0.0;
+        for (row, &target) in logits.rows().into_iter().zip(targets) {
+            assert!(target < row.len(), "target {target} out of range");
+            let max = row.fold(f64::NEG_INFINITY, |acc, &v| acc.max(v));
+            let log_sum = row.mapv(|v| (v - max).exp()).sum().ln() + max;
+            total += log_sum - row[target];
+        }
+        let value = Array2::from_elem((1, 1), total / targets.len() as f64);
+        drop(logits);
+        Tensor::from_op(
+            value,
+            Op::CrossEntropy {
+                logits: self.clone(),
+                targets: targets.to_vec(),
             },
         )
     }
