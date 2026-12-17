@@ -3,15 +3,21 @@
 A small neural-network library in Rust, built on
 [`ndarray`](https://crates.io/crates/ndarray). It started as a Rust take on
 the book *Neural Networks from Scratch* by Harrison Kinsley (sentdex) and
-Daniel Kukieła.
+Daniel Kukieła. It is growing step by step into a library for learning how
+modern models work from the ground up; see [ROADMAP.md](ROADMAP.md).
 
 Pure Rust: no BLAS or other system libraries needed.
 
 ## What's in it
 
+- `autograd`: a reverse-mode automatic differentiation engine on 2-D
+  tensors. Build a computation from `Tensor` operations, call `backward()`
+  on the loss, and every parameter holds its gradient. Includes gradient
+  checking against finite differences.
 - `Sequential` model with `fit` (one full-batch step) and `fit_epoch`
   (shuffled mini-batches)
-- Layers: `Dense`, `ReLU`, `Softmax`, `Dropout` (inverted dropout)
+- Layers: `Dense`, `ReLU`, `Softmax`, `Dropout` (inverted dropout), all
+  forward-only: autograd derives their gradients
 - Losses: categorical cross-entropy, and softmax combined with
   categorical cross-entropy (`Loss::new_scce`, faster and more stable)
 - Optimizer: SGD
@@ -49,11 +55,25 @@ fn main() -> Result<(), nn::NNError> {
 }
 ```
 
+## Autograd in five lines
+
+```rust
+use ndarray::array;
+use nn::autograd::Tensor;
+
+let w = Tensor::param(array![[2.0, -1.0]]);
+let x = Tensor::new(array![[3.0, 4.0]]);
+let loss = w.mul(&x).sum().powf(2.0); // (2*3 - 1*4)^2 = 4
+loss.backward();
+assert_eq!(*w.grad().unwrap(), array![[12.0, 16.0]]); // 2 * 2 * x
+```
+
 ## Examples
 
 ```sh
+cargo run --example autograd_basics        # autograd step by step
 cargo run --release --example nnfs         # spiral data with Sequential
-cargo run --release --example nnfs_manual  # same network, written by hand
+cargo run --release --example nnfs_manual  # same network, gradients by hand
 cargo run --release --example mnist        # needs the data below
 ```
 

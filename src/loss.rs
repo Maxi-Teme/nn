@@ -1,153 +1,78 @@
-use serde::{Deserialize, Serialize};
+//! Loss functions for [`Sequential`](crate::Sequential), built from
+//! [`Tensor`] operations so autograd differentiates them.
 
 use ndarray::Array2;
+use serde::{Deserialize, Serialize};
 
-use crate::functions::{
-    accuracy, cce_grad, cce_mean, softmax, softmax_and_cce_grad,
-};
+use crate::autograd::{Tensor, no_grad};
+use crate::functions::accuracy;
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// Keeps probabilities away from 0 and 1 so that `ln` stays finite.
+const PROBABILITY_EPSILON: f64 = 1e-7;
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub enum Loss {
-    CategoricalCrossEntropy(CategoricalCrossEntropy),
-    SoftmaxAndCategoricalCrossEntropy(SoftmaxAndCategoricalCrossEntropy),
-}
-
-impl Default for Loss {
-    fn default() -> Self {
-        Self::new_cce()
-    }
+    /// Cross-entropy of probabilities, for models that end in a
+    /// [`Softmax`](crate::Softmax) layer.
+    #[default]
+    CategoricalCrossEntropy,
+    /// Softmax and cross-entropy in one, for models that output raw scores
+    /// (logits). Faster and numerically stabler than a softmax layer
+    /// followed by [`Loss::CategoricalCrossEntropy`].
+    SoftmaxAndCategoricalCrossEntropy,
 }
 
 impl Loss {
     pub fn new_cce() -> Self {
-        Self::CategoricalCrossEntropy(CategoricalCrossEntropy)
+        Self::CategoricalCrossEntropy
     }
 
     pub fn new_scce() -> Self {
-        Self::SoftmaxAndCategoricalCrossEntropy(
-            SoftmaxAndCategoricalCrossEntropy,
-        )
+        Self::SoftmaxAndCategoricalCrossEntropy
     }
 
+    /// Mean loss over the batch, as a 1x1 tensor that can be
+    /// [backpropagated](Tensor::backward).
+    ///
+    /// `targets` are one-hot rows (or any probability distributions).
+    /// Cross-entropy is `-sum_i t_i ln p_i` per row: only the log
+    /// probability of the true class counts.
+    pub fn forward(&self, predictions: &Tensor, targets: &Tensor) -> Tensor {
+        let n = predictions.shape().0 as f64;
+        let log_probabilities = match self {
+            Self::CategoricalCrossEntropy => predictions
+                .clamp(PROBABILITY_EPSILON, 1.0 - PROBABILITY_EPSILON)
+                .ln(),
+            Self::SoftmaxAndCategoricalCrossEntropy => {
+                predictions.log_softmax()
+            }
+        };
+        log_probabilities.mul(targets).sum().scale(-1.0 / n)
+    }
+
+    /// Mean loss as a number, without recording a graph.
     pub fn mean_loss(
         &self,
         predictions: &Array2<f64>,
         targets: &Array2<f64>,
     ) -> f64 {
-        match self {
-            Self::CategoricalCrossEntropy(cce) => {
-                cce.mean_loss(predictions, targets)
-            }
-            Self::SoftmaxAndCategoricalCrossEntropy(scce) => {
-                scce.mean_loss(predictions, targets)
-            }
-        }
+        no_grad(|| {
+            self.forward(
+                &Tensor::new(predictions.clone()),
+                &Tensor::new(targets.clone()),
+            )
+            .item()
+        })
     }
 
+    /// Fraction of rows whose highest score is the target class. Softmax
+    /// does not change which entry is highest, so this works for
+    /// probabilities and logits alike.
     pub fn accuracy(
         &self,
         predictions: &Array2<f64>,
         targets: &Array2<f64>,
     ) -> f64 {
-        match self {
-            Self::CategoricalCrossEntropy(cce) => {
-                cce.accuracy(predictions, targets)
-            }
-            Self::SoftmaxAndCategoricalCrossEntropy(scce) => {
-                scce.accuracy(predictions, targets)
-            }
-        }
-    }
-
-    pub fn backward(
-        &self,
-        dvalues: &Array2<f64>,
-        targets: &Array2<f64>,
-    ) -> Array2<f64> {
-        match self {
-            Self::CategoricalCrossEntropy(cce) => {
-                cce.backward(dvalues, targets)
-            }
-            Self::SoftmaxAndCategoricalCrossEntropy(scce) => {
-                scce.backward(dvalues, targets)
-            }
-        }
-    }
-}
-
-trait LossFn {
-    fn mean_loss(
-        &self,
-        predictions: &Array2<f64>,
-        targets: &Array2<f64>,
-    ) -> f64;
-
-    fn accuracy(&self, predictions: &Array2<f64>, targets: &Array2<f64>)
-    -> f64;
-
-    fn backward(
-        &self,
-        dvalues: &Array2<f64>,
-        targets: &Array2<f64>,
-    ) -> Array2<f64>;
-}
-
-/// Categorical cross entropy loss layer
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct CategoricalCrossEntropy;
-
-impl LossFn for CategoricalCrossEntropy {
-    fn mean_loss(
-        &self,
-        predictions: &Array2<f64>,
-        targets: &Array2<f64>,
-    ) -> f64 {
-        cce_mean(predictions, targets)
-    }
-
-    fn accuracy(
-        &self,
-        predictions: &Array2<f64>,
-        targets: &Array2<f64>,
-    ) -> f64 {
         accuracy(predictions, targets)
-    }
-
-    fn backward(
-        &self,
-        dvalues: &Array2<f64>,
-        targets: &Array2<f64>,
-    ) -> Array2<f64> {
-        cce_grad(dvalues, targets)
-    }
-}
-
-/// Softmax activation and categorical cross entropy loss layer
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct SoftmaxAndCategoricalCrossEntropy;
-
-impl LossFn for SoftmaxAndCategoricalCrossEntropy {
-    fn mean_loss(
-        &self,
-        predictions: &Array2<f64>,
-        targets: &Array2<f64>,
-    ) -> f64 {
-        cce_mean(&softmax(predictions), targets)
-    }
-
-    fn accuracy(
-        &self,
-        predictions: &Array2<f64>,
-        targets: &Array2<f64>,
-    ) -> f64 {
-        accuracy(&softmax(predictions), targets)
-    }
-
-    fn backward(
-        &self,
-        last_output: &Array2<f64>,
-        targets: &Array2<f64>,
-    ) -> Array2<f64> {
-        softmax_and_cce_grad(&softmax(last_output), targets)
     }
 }

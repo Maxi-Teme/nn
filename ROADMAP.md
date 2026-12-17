@@ -1,0 +1,93 @@
+# Roadmap
+
+The goal: grow `nn` step by step into a library for "special knowledge"
+models. Feed it raw prose about one topic (books, articles, no labels, no
+question and answer pairs) and ask it questions about that topic. It does
+not need to write fluent language.
+
+Two rules shape every step:
+
+- **Learn by building.** Every piece is written by hand first, with
+  comments that explain the math. The only dependencies are linear algebra
+  (`ndarray`) and serialization (`serde`). Once a piece is understood, it
+  can be swapped for a faster library.
+- **Each step is usable.** Every step ends with a runnable example.
+
+The example corpus is mathematical prose: Henri Poincaré's *The
+Foundations of Science* (Project Gutenberg #39713, public domain). Nothing
+in the library is specific to it: every example takes a path to any text
+file or folder of text files, so you can point it at your own books.
+
+## Why this order
+
+A model trained only on raw prose learns by predicting text from text.
+That is self-supervised learning, and it needs no labels. Two things come
+out of it:
+
+- **Retrieval works at small scale.** An encoder trained on the text itself
+  (for example, "this sentence belongs with that paragraph") turns a
+  question into a vector that lands near the passages that answer it. You
+  get exact passages with their source, and it runs on a laptop.
+- **Written answers need scale.** A generative model only starts to answer
+  questions after it has read a lot of general text (hundreds of MB or
+  more). So it is pretrained on free raw text first (Project Gutenberg,
+  Wikipedia) and then trained further on the topic books.
+
+Steps 1 to 4 are needed for both. Retrieval comes next because it is useful
+early. The generative model follows as its own branch.
+
+## Steps
+
+### 1. Autograd ✅ (this PR)
+
+A reverse-mode automatic differentiation engine on 2-D tensors
+(`src/autograd/`). Every operation knows its forward value and its local
+derivative; `backward()` applies the chain rule across the whole graph.
+Layers become forward-only code, and gradient checking against finite
+differences tests every rule.
+
+Example: `cargo run --example autograd_basics`.
+
+### 2. Optimizers and training loop
+
+Adam (and SGD with momentum), mini-batch iteration, learning-rate
+schedules (warmup, cosine decay), gradient clipping. These make the larger
+models of steps 3 and 4 trainable in reasonable time. Optional Apple
+Accelerate backend for fast matrix products on Apple Silicon.
+
+### 3. Tokenizer and embeddings
+
+A byte-level BPE tokenizer trained on any corpus, and word2vec (skip-gram
+with negative sampling) trained on the resulting tokens. This is where you
+see what an embedding is: words used in similar contexts end up as nearby
+vectors ("triangle" near "circle", "theorem" near "proof").
+
+### 4. Attention and the transformer block
+
+Layer normalization, (multi-head, causal) self-attention, the feed-forward
+block, residual connections, and a transformer block built from them.
+Example: a tiny character-level model trained on the corpus that writes
+text in its style.
+
+### 5. Retrieval encoder
+
+A transformer encoder trained contrastively on raw text: a sentence and
+its surrounding passage are a positive pair, other passages in the batch
+are negatives. Plus a vector index (exact nearest neighbours first). Ask a
+question, get the passages that answer it.
+
+### 6. Reader
+
+Point at the answer inside the retrieved passages instead of only
+returning them. Without labelled question and answer pairs, this is
+trained on self-made examples: mask a phrase in a sentence and learn to
+find it in the passage ("cloze" questions).
+
+### Generative branch: a small GPT
+
+A decoder-only transformer (step 4 scaled up) pretrained on general public
+domain text, then trained further on the topic corpus. Once it is good
+enough, it can write its own question and answer pairs from the corpus,
+which then train the reader of step 6 without manual work. Expect vague or
+wrong answers at the sizes a laptop can train; this branch is for learning
+how language models work, the retrieval path is the reliable one.

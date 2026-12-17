@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::Layer;
+use crate::autograd::Tensor;
 
 /// Default learning rate of [`Optimizer::default`].
 pub const DEFAULT_LEARNING_RATE: f64 = 0.1;
@@ -34,11 +34,12 @@ impl Optimizer {
         }
     }
 
-    /// Applies one update to every trainable layer, using the gradients of
-    /// each layer's last `backward` call.
-    pub fn step(&mut self, layers: &mut [Layer]) {
+    /// Applies one update to every parameter, using the gradient left by
+    /// the last [`Tensor::backward`]. Parameters without a gradient are
+    /// skipped.
+    pub fn step(&mut self, params: &[Tensor]) {
         match self {
-            Self::Sgd(sgd) => sgd.step(layers),
+            Self::Sgd(sgd) => sgd.step(params),
         }
     }
 }
@@ -56,17 +57,10 @@ pub struct Sgd {
 }
 
 impl Sgd {
-    fn step(&self, layers: &mut [Layer]) {
-        for layer in layers {
-            if let Layer::Dense(dense) = layer {
-                let (weights, dweights, biases, dbiases) =
-                    dense.params_and_grads();
-                // No backward pass yet, so there is nothing to apply.
-                if dweights.dim() != weights.dim() {
-                    continue;
-                }
-                weights.scaled_add(-self.learning_rate, dweights);
-                biases.scaled_add(-self.learning_rate, dbiases);
+    fn step(&self, params: &[Tensor]) {
+        for param in params {
+            if let Some(grad) = param.grad() {
+                param.value_mut().scaled_add(-self.learning_rate, &grad);
             }
         }
     }
