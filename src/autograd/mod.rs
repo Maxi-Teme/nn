@@ -18,7 +18,7 @@
 //!
 //! # Why only 2-D?
 //!
-//! Every tensor here is an `ndarray::Array2<f64>`: a matrix. A scalar is a
+//! Every tensor here is an `ndarray::Array2<Float>` (`f32` by default): a matrix. A scalar is a
 //! 1x1 matrix and a vector is a 1xN row. Batches of samples are rows. This
 //! is enough for every model on the roadmap (see `ROADMAP.md`) and keeps
 //! shapes easy to reason about. A batch of sequences is stored as stacked
@@ -29,12 +29,15 @@
 //! - [`Tensor`] (in `tensor.rs`): the graph node and the backward walk.
 //! - `ops.rs`: every operation with its forward and backward formula. This
 //!   is where the calculus lives.
+//! - `fused.rs`: whole layers (dense, layer norm, attention) as single
+//!   operations with hand-written backward rules, for speed.
 //! - [`check_gradients`] (in `gradcheck.rs`): compares autograd against
 //!   finite differences, the standard way to test a backward formula.
 
+mod fused;
 mod gradcheck;
 mod ops;
 mod tensor;
 
-pub use gradcheck::{check_gradients, numeric_gradient};
+pub use gradcheck::{GRADIENT_TOLERANCE, check_gradients, numeric_gradient};
 pub use tensor::{Tensor, is_grad_enabled, no_grad};

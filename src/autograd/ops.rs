@@ -19,15 +19,17 @@
 //!    [`Op::inputs`].
 //! 4. Test it with [`check_gradients`](super::check_gradients).
 
+use crate::Float;
 use std::ops::Range;
 
 use ndarray::{Array2, Axis, Zip, concatenate, s};
+use rayon::prelude::*;
 
-use super::Tensor;
+use super::{Tensor, fused};
 
 /// How a tensor was computed. Holds handles to the inputs, which keeps
 /// them alive as long as the result is.
-pub(super) enum Op {
+pub(crate) enum Op {
     /// A parameter or constant: nothing to differentiate further.
     Leaf,
 
@@ -36,8 +38,8 @@ pub(super) enum Op {
     Sub(Tensor, Tensor),
     Mul(Tensor, Tensor),
     Div(Tensor, Tensor),
-    Scale(Tensor, f64),
-    Powf(Tensor, f64),
+    Scale(Tensor, Float),
+    Powf(Tensor, Float),
 
     // Linear algebra.
     MatMul(Tensor, Tensor),
@@ -50,7 +52,7 @@ pub(super) enum Op {
     Sigmoid(Tensor),
     LogSigmoid(Tensor),
     Tanh(Tensor),
-    Clamp(Tensor, f64, f64),
+    Clamp(Tensor, Float, Float),
 
     // Reductions.
     Sum(Tensor),
@@ -78,6 +80,31 @@ pub(super) enum Op {
     CrossEntropy {
         logits: Tensor,
         targets: Vec<usize>,
+    },
+
+    // Fused layers, see `fused.rs`.
+    Linear {
+        x: Tensor,
+        w: Tensor,
+        b: Tensor,
+    },
+    LayerNorm {
+        x: Tensor,
+        gamma: Tensor,
+        beta: Tensor,
+        /// The rows after normalization, before `gamma` and `beta`.
+        normalized: Array2<Float>,
+        /// `1 / sqrt(var + eps)` of every row.
+        inv_std: ndarray::Array1<Float>,
+    },
+    Attention {
+        q: Tensor,
+        k: Tensor,
+        v: Tensor,
+        lengths: Vec<usize>,
+        n_heads: usize,
+        /// The softmax weights of every (sequence, head) block.
+        weights: Vec<Array2<Float>>,
     },
 }
 
@@ -111,6 +138,9 @@ impl Op {
             Self::ConcatRows(..) => "concat_rows",
             Self::ConcatCols(..) => "concat_cols",
             Self::CrossEntropy { .. } => "cross_entropy",
+            Self::Linear { .. } => "linear",
+            Self::LayerNorm { .. } => "layer_norm",
+            Self::Attention { .. } => "attention",
         }
     }
 
@@ -144,6 +174,9 @@ impl Op {
                 parts.iter().collect()
             }
             Self::CrossEntropy { logits, .. } => vec![logits],
+            Self::Linear { x, w, b } => vec![x, w, b],
+            Self::LayerNorm { x, gamma, beta, .. } => vec![x, gamma, beta],
+            Self::Attention { q, k, v, .. } => vec![q, k, v],
         }
     }
 
@@ -156,8 +189,8 @@ impl Op {
     /// `y`, returns `dL/dx` for every input `x` that requires a gradient.
     pub(super) fn backward(
         &self,
-        grad: &Array2<f64>,
-        y: &Array2<f64>,
+        grad: &Array2<Float>,
+        y: &Array2<Float>,
     ) -> Vec<InputGrad> {
         // A slice passes its gradient back to the region it came from; the
         // rest of the input did not affect the output. Instead of building
@@ -175,9 +208,40 @@ impl Op {
             }];
         }
 
+        // Fused layers have their rules in `fused.rs`.
+        match self {
+            Self::Linear { x, w, b } => {
+                return fused::linear_backward(x, w, b, grad);
+            }
+            Self::LayerNorm {
+                x,
+                gamma,
+                beta,
+                normalized,
+                inv_std,
+            } => {
+                return fused::layer_norm_backward(
+                    x, gamma, beta, normalized, inv_std, grad,
+                );
+            }
+            Self::Attention {
+                q,
+                k,
+                v,
+                lengths,
+                n_heads,
+                weights,
+            } => {
+                return fused::attention_backward(
+                    q, k, v, lengths, *n_heads, weights, grad,
+                );
+            }
+            _ => {}
+        }
+
         let mut grads = Vec::new();
         // Only spend work on inputs that need a gradient.
-        let mut push = |x: &'_ Tensor, g: &dyn Fn() -> Array2<f64>| {
+        let mut push = |x: &'_ Tensor, g: &dyn Fn() -> Array2<Float>| {
             if x.requires_grad() {
                 grads.push(InputGrad {
                     input: x.clone(),
@@ -235,13 +299,14 @@ impl Op {
             Self::Ln(x) => push(x, &|| grad / &*x.value()),
             // y = max(x, 0): dy/dx = 1 where x > 0, else 0.
             Self::Relu(x) => push(x, &|| {
-                let mut g = grad.clone();
-                Zip::from(&mut g).and(&*x.value()).for_each(|g, &x| {
-                    if x <= 0.0 {
-                        *g = 0.0;
-                    }
-                });
-                g
+                let x = x.value();
+                let keep =
+                    |&g: &Float, &x: &Float| if x > 0.0 { g } else { 0.0 };
+                if grad.len() >= PARALLEL_MIN {
+                    Zip::from(grad).and(&*x).par_map_collect(keep)
+                } else {
+                    Zip::from(grad).and(&*x).map_collect(keep)
+                }
             }),
             // y = 1 / (1 + e^-x): dy/dx = y (1 - y).
             Self::Sigmoid(x) => push(x, &|| grad * &y.mapv(|y| y * (1.0 - y))),
@@ -286,7 +351,7 @@ impl Op {
             // Per row, y = x - ln(sum e^x) has dy_i/dx_j = δ_ij - softmax_j,
             // so dL/dx = g - softmax(x) * sum(g).
             Self::LogSoftmax(x) => push(x, &|| {
-                let softmax = y.mapv(f64::exp);
+                let softmax = y.mapv(Float::exp);
                 let total = grad.sum_axis(Axis(1)).insert_axis(Axis(1));
                 grad - &(softmax * &total)
             }),
@@ -304,7 +369,10 @@ impl Op {
             }),
 
             // Handled before the match.
-            Self::Slice { .. } => unreachable!(),
+            Self::Slice { .. }
+            | Self::Linear { .. }
+            | Self::LayerNorm { .. }
+            | Self::Attention { .. } => unreachable!(),
             // Concatenation is the reverse: cut the gradient into the pieces
             // that came from each part.
             Self::ConcatRows(parts) => {
@@ -330,7 +398,7 @@ impl Op {
             // famous result: d loss / d logits = (softmax - one_hot) / n.
             // The probabilities are recomputed from the logits.
             Self::CrossEntropy { logits, targets } => push(logits, &|| {
-                let n = targets.len() as f64;
+                let n = targets.len() as Float;
                 let mut g = crate::functions::softmax(&logits.value());
                 for (mut row, &target) in g.rows_mut().into_iter().zip(targets)
                 {
@@ -345,12 +413,23 @@ impl Op {
 }
 
 /// The gradient for one input of an op.
-pub(super) struct InputGrad {
+pub(crate) struct InputGrad {
     pub input: Tensor,
-    pub grad: Array2<f64>,
+    pub grad: Array2<Float>,
     /// `None`: `grad` has the input's shape. `Some((rows, cols))`: `grad`
     /// covers only that block of the input, the rest is zero.
     pub region: Option<(Range<usize>, Range<usize>)>,
+}
+
+impl InputGrad {
+    /// A gradient for the whole of `input`.
+    pub(super) fn full(input: &Tensor, grad: Array2<Float>) -> Self {
+        Self {
+            input: input.clone(),
+            grad,
+            region: None,
+        }
+    }
 }
 
 /// Sums `grad` down to `shape`, undoing a broadcast.
@@ -358,7 +437,10 @@ pub(super) struct InputGrad {
 /// If a `1 x m` bias was added to an `n x m` batch, the forward pass used
 /// the same bias for every row. Each copy passes its gradient back, so the
 /// bias gets the sum over the rows.
-fn unbroadcast(mut grad: Array2<f64>, shape: (usize, usize)) -> Array2<f64> {
+fn unbroadcast(
+    mut grad: Array2<Float>,
+    shape: (usize, usize),
+) -> Array2<Float> {
     if shape.0 == 1 && grad.nrows() != 1 {
         grad = grad.sum_axis(Axis(0)).insert_axis(Axis(0));
     }
@@ -370,7 +452,7 @@ fn unbroadcast(mut grad: Array2<f64>, shape: (usize, usize)) -> Array2<f64> {
 
 /// `v^p`, with the common exponents computed without the (slow) general
 /// `powf`.
-fn pow(v: f64, p: f64) -> f64 {
+fn pow(v: Float, p: Float) -> Float {
     match p {
         1.0 => v,
         2.0 => v * v,
@@ -378,6 +460,22 @@ fn pow(v: f64, p: f64) -> f64 {
         -0.5 => 1.0 / v.sqrt(),
         -1.5 => 1.0 / (v * v.sqrt()),
         _ => v.powf(p),
+    }
+}
+
+/// Arrays with at least this many entries are processed on all cores.
+/// Below it, handing work to threads costs more than it saves.
+pub(crate) const PARALLEL_MIN: usize = 1 << 15;
+
+/// `f` applied to every entry, in parallel for large arrays.
+fn map(
+    x: &Array2<Float>,
+    f: impl Fn(Float) -> Float + Sync + Send,
+) -> Array2<Float> {
+    if x.len() >= PARALLEL_MIN {
+        Zip::from(x).par_map_collect(|&v| f(v))
+    } else {
+        x.mapv(f)
     }
 }
 
@@ -400,10 +498,10 @@ fn broadcast_shape(
 /// Applies an element-wise binary function with broadcasting.
 fn zip_broadcast(
     op: &str,
-    a: &Array2<f64>,
-    b: &Array2<f64>,
-    f: impl Fn(f64, f64) -> f64,
-) -> Array2<f64> {
+    a: &Array2<Float>,
+    b: &Array2<Float>,
+    f: impl Fn(Float, Float) -> Float,
+) -> Array2<Float> {
     let shape = broadcast_shape(op, a.dim(), b.dim());
     let a = a.broadcast(shape).expect("checked");
     let b = b.broadcast(shape).expect("checked");
@@ -443,7 +541,7 @@ impl Tensor {
     }
 
     /// `c * self`.
-    pub fn scale(&self, c: f64) -> Tensor {
+    pub fn scale(&self, c: Float) -> Tensor {
         let value = &*self.value() * c;
         Tensor::from_op(value, Op::Scale(self.clone(), c))
     }
@@ -454,12 +552,12 @@ impl Tensor {
     }
 
     /// `self + c` for a constant `c`.
-    pub fn add_scalar(&self, c: f64) -> Tensor {
+    pub fn add_scalar(&self, c: Float) -> Tensor {
         self.add(&Tensor::scalar(c))
     }
 
     /// Element-wise `self^p`.
-    pub fn powf(&self, p: f64) -> Tensor {
+    pub fn powf(&self, p: Float) -> Tensor {
         let value = self.value().mapv(|v| pow(v, p));
         Tensor::from_op(value, Op::Powf(self.clone(), p))
     }
@@ -487,25 +585,25 @@ impl Tensor {
 
     /// Element-wise `e^self`.
     pub fn exp(&self) -> Tensor {
-        let value = self.value().mapv(f64::exp);
+        let value = map(&self.value(), Float::exp);
         Tensor::from_op(value, Op::Exp(self.clone()))
     }
 
     /// Element-wise natural logarithm.
     pub fn ln(&self) -> Tensor {
-        let value = self.value().mapv(f64::ln);
+        let value = map(&self.value(), Float::ln);
         Tensor::from_op(value, Op::Ln(self.clone()))
     }
 
     /// Element-wise `max(self, 0)`.
     pub fn relu(&self) -> Tensor {
-        let value = self.value().mapv(|v| v.max(0.0));
+        let value = map(&self.value(), |v| v.max(0.0));
         Tensor::from_op(value, Op::Relu(self.clone()))
     }
 
     /// Element-wise logistic function `1 / (1 + e^-x)`.
     pub fn sigmoid(&self) -> Tensor {
-        let value = self.value().mapv(|v| 1.0 / (1.0 + (-v).exp()));
+        let value = map(&self.value(), |v| 1.0 / (1.0 + (-v).exp()));
         Tensor::from_op(value, Op::Sigmoid(self.clone()))
     }
 
@@ -520,13 +618,13 @@ impl Tensor {
 
     /// Element-wise hyperbolic tangent.
     pub fn tanh(&self) -> Tensor {
-        let value = self.value().mapv(f64::tanh);
+        let value = map(&self.value(), Float::tanh);
         Tensor::from_op(value, Op::Tanh(self.clone()))
     }
 
     /// Element-wise clamp into `[lo, hi]`. The gradient is zero where a
     /// value was cut off.
-    pub fn clamp(&self, lo: f64, hi: f64) -> Tensor {
+    pub fn clamp(&self, lo: Float, hi: Float) -> Tensor {
         let value = self.value().mapv(|v| v.clamp(lo, hi));
         Tensor::from_op(value, Op::Clamp(self.clone(), lo, hi))
     }
@@ -540,7 +638,7 @@ impl Tensor {
     /// Mean of all entries, as a 1x1 tensor.
     pub fn mean(&self) -> Tensor {
         let (rows, cols) = self.shape();
-        self.sum().scale(1.0 / (rows * cols) as f64)
+        self.sum().scale(1.0 / (rows * cols) as Float)
     }
 
     /// Sum of every row: `(n x m) -> (n x 1)`.
@@ -551,7 +649,7 @@ impl Tensor {
 
     /// Mean of every row: `(n x m) -> (n x 1)`.
     pub fn mean_rows(&self) -> Tensor {
-        self.sum_rows().scale(1.0 / self.shape().1 as f64)
+        self.sum_rows().scale(1.0 / self.shape().1 as Float)
     }
 
     /// Sum of every column: `(n x m) -> (1 x m)`.
@@ -574,7 +672,7 @@ impl Tensor {
     pub fn log_softmax(&self) -> Tensor {
         let mut value = self.value().clone();
         for mut row in value.rows_mut() {
-            let max = row.fold(f64::NEG_INFINITY, |acc, &v| acc.max(v));
+            let max = row.fold(Float::NEG_INFINITY, |acc, &v| acc.max(v));
             let log_sum = row.mapv(|v| (v - max).exp()).sum().ln();
             row.mapv_inplace(|v| v - max - log_sum);
         }
@@ -678,17 +776,30 @@ impl Tensor {
     /// Panics if there is not one target per row or a target is out of
     /// range.
     pub fn cross_entropy(&self, targets: &[usize]) -> Tensor {
-        let logits = self.value();
+        let guard = self.value();
+        let logits: &Array2<Float> = &guard;
         assert_eq!(targets.len(), logits.nrows(), "one target per row");
-        let mut total = 0.0;
-        for (row, &target) in logits.rows().into_iter().zip(targets) {
-            assert!(target < row.len(), "target {target} out of range");
-            let max = row.fold(f64::NEG_INFINITY, |acc, &v| acc.max(v));
-            let log_sum = row.mapv(|v| (v - max).exp()).sum().ln() + max;
-            total += log_sum - row[target];
-        }
-        let value = Array2::from_elem((1, 1), total / targets.len() as f64);
-        drop(logits);
+        let cols = logits.ncols();
+        assert!(
+            targets.iter().all(|&t| t < cols),
+            "target out of range for {cols} classes"
+        );
+        // -ln softmax(row)[target] = ln(sum e^row) - row[target], with the
+        // maximum subtracted first so `exp` cannot overflow. Rows run on
+        // all cores.
+        let row_loss = |i: usize| {
+            let row = logits.row(i);
+            let max = row.fold(Float::NEG_INFINITY, |acc, &v| acc.max(v));
+            let sum: Float = row.iter().map(|&v| (v - max).exp()).sum();
+            sum.ln() + max - row[targets[i]]
+        };
+        let total: Float = if logits.len() >= PARALLEL_MIN {
+            (0..targets.len()).into_par_iter().map(row_loss).sum()
+        } else {
+            (0..targets.len()).map(row_loss).sum()
+        };
+        let value = Array2::from_elem((1, 1), total / targets.len() as Float);
+        drop(guard);
         Tensor::from_op(
             value,
             Op::CrossEntropy {

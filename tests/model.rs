@@ -2,12 +2,13 @@ mod common;
 
 use common::{random, temp_path};
 use ndarray::{Array1, Array2, array};
+use nn::Float;
 use nn::conversions::one_hot_encode;
 use nn::{Layer, Loss, NNError, Optimizer, Sequential};
 
 /// Two well separated clusters: class 0 around (-2, -2), class 1 around
 /// (2, 2).
-fn two_blobs(n: usize) -> (Array2<f64>, Array2<f64>) {
+fn two_blobs(n: usize) -> (Array2<Float>, Array2<Float>) {
     let mut x = random(2 * n, 2, -0.5, 0.5);
     let mut labels = Array1::zeros(2 * n);
     for i in 0..2 * n {
@@ -19,7 +20,11 @@ fn two_blobs(n: usize) -> (Array2<f64>, Array2<f64>) {
     (x, one_hot_encode(labels).unwrap())
 }
 
-fn train(model: &mut Sequential, x: &Array2<f64>, y: &Array2<f64>) -> f64 {
+fn train(
+    model: &mut Sequential,
+    x: &Array2<Float>,
+    y: &Array2<Float>,
+) -> Float {
     let before = model.loss(x, y).unwrap();
     for _ in 0..200 {
         model.fit(x, y).unwrap();
@@ -128,7 +133,7 @@ fn layers_that_do_not_chain_are_an_error() {
 #[test]
 fn non_finite_inputs_are_an_error() {
     let (mut x, y) = two_blobs(5);
-    x[(0, 0)] = f64::NAN;
+    x[(0, 0)] = Float::NAN;
     let err = small_model().fit(&x, &y).unwrap_err();
     assert!(
         matches!(err, NNError::NonFinite { what: "inputs" }),

@@ -23,6 +23,7 @@
 
 mod common;
 
+use nn::Float;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::time::Instant;
@@ -173,7 +174,7 @@ fn main() -> Result<(), NNError> {
     println!(
         "training: {steps} steps of {batch_size} x {seq_len} tokens = {:.1} \
          passes over the training text\n",
-        (steps * batch_size * seq_len) as f64 / train.len() as f64
+        (steps * batch_size * seq_len) as Float / train.len() as Float
     );
 
     let params = model.params();
@@ -195,7 +196,7 @@ fn main() -> Result<(), NNError> {
                         );
                         model.loss(&x, &y).item()
                     })
-                    .sum::<f64>()
+                    .sum::<Float>()
                     / 4.0
             });
             let elapsed = start.elapsed().as_secs_f64();

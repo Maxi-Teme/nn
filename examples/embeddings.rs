@@ -13,6 +13,7 @@
 
 mod common;
 
+use nn::Float;
 use std::time::Instant;
 
 use nn::NNError;
@@ -44,7 +45,7 @@ fn main() -> Result<(), NNError> {
     println!(
         "corpus: {} ({:.1} MB)",
         path.display(),
-        text.len() as f64 / 1e6
+        text.len() as Float / 1e6
     );
 
     // --- 1. Tokenizer --------------------------------------------------
@@ -81,7 +82,7 @@ fn main() -> Result<(), NNError> {
         "\ncorpus: {} characters -> {} tokens ({:.2} characters per token)",
         text.chars().count(),
         tokens.len(),
-        text.chars().count() as f64 / tokens.len() as f64
+        text.chars().count() as Float / tokens.len() as Float
     );
 
     // --- 2. word2vec ---------------------------------------------------

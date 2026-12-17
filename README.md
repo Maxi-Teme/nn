@@ -10,6 +10,17 @@ Pure Rust: no BLAS or other system libraries needed. On macOS, add
 `--features accelerate` to any `cargo` command to run matrix products on
 Apple's Accelerate framework, which is much faster on Apple Silicon.
 
+Tensors are `f32` and the heavy operations (matrix products, attention,
+row-wise softmax and cross-entropy, large element-wise maps) run on all
+CPU cores. `--features f64` switches every tensor to `f64`, which the
+strict gradient checks in the tests need (`cargo test --features f64`).
+To measure speed on your machine:
+
+```sh
+cargo run --release --example benchmark
+cargo run --release --features accelerate --example benchmark   # macOS
+```
+
 ## What's in it
 
 - `autograd`: a reverse-mode automatic differentiation engine on 2-D
@@ -96,6 +107,7 @@ cargo run --release --example embeddings [corpus]  # BPE + word2vec
 cargo run --release --example char_transformer [corpus]  # tiny GPT
 cargo run --release --example retrieval [corpus]  # ask the books questions
 cargo run --release --example reader       # answer spans; after retrieval
+cargo run --release --example benchmark    # ms per training step
 cargo run --release --example nnfs         # spiral data with Sequential
 cargo run --release --example nnfs_manual  # same network, gradients by hand
 cargo run --release --example mnist        # needs the data below

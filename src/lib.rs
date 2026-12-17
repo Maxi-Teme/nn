@@ -23,6 +23,17 @@ pub mod schedule;
 pub mod text;
 pub mod word2vec;
 
+/// The number type of every tensor: `f32` by default, `f64` with the `f64`
+/// feature.
+///
+/// `f32` halves memory and roughly doubles the speed of matrix products,
+/// and is what neural networks are normally trained in. `f64` is kept for
+/// gradient checks, whose finite differences need the extra precision.
+#[cfg(not(feature = "f64"))]
+pub type Float = f32;
+#[cfg(feature = "f64")]
+pub type Float = f64;
+
 pub use error::NNError;
 pub use layer::{Dense, Dropout, Layer, ReLU, Softmax};
 pub use loss::Loss;

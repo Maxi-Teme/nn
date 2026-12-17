@@ -1,5 +1,6 @@
 //! The [`Tensor`] type and the backward pass.
 
+use crate::Float;
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::HashSet;
 use std::fmt;
@@ -34,10 +35,10 @@ pub struct Tensor(Rc<Node>);
 struct Node {
     /// The forward value. In a `RefCell` so an optimizer can change a
     /// parameter in place while layers keep handles to it.
-    value: RefCell<Array2<f64>>,
+    value: RefCell<Array2<Float>>,
     /// `d loss / d value`, filled in by the backward pass. Same shape as
     /// `value`.
-    grad: RefCell<Option<Array2<f64>>>,
+    grad: RefCell<Option<Array2<Float>>>,
     /// The operation that produced this node, holding handles to its inputs.
     /// [`Op::Leaf`] for parameters and constants.
     op: Op,
@@ -82,22 +83,22 @@ pub fn is_grad_enabled() -> bool {
 
 impl Tensor {
     /// A constant: a leaf that never gets a gradient.
-    pub fn new(value: Array2<f64>) -> Self {
+    pub fn new(value: Array2<Float>) -> Self {
         Self::leaf(value, false)
     }
 
     /// A parameter: a leaf whose gradient is computed by
     /// [`backward`](Self::backward).
-    pub fn param(value: Array2<f64>) -> Self {
+    pub fn param(value: Array2<Float>) -> Self {
         Self::leaf(value, true)
     }
 
     /// A 1x1 constant.
-    pub fn scalar(value: f64) -> Self {
+    pub fn scalar(value: Float) -> Self {
         Self::new(Array2::from_elem((1, 1), value))
     }
 
-    fn leaf(value: Array2<f64>, requires_grad: bool) -> Self {
+    fn leaf(value: Array2<Float>, requires_grad: bool) -> Self {
         Self(Rc::new(Node {
             value: RefCell::new(value),
             grad: RefCell::new(None),
@@ -112,7 +113,7 @@ impl Tensor {
     /// gradient can flow through it: some input requires a gradient and we
     /// are not inside [`no_grad`]. Otherwise the result is a plain constant
     /// and the inputs can be freed.
-    pub(super) fn from_op(value: Array2<f64>, op: Op) -> Self {
+    pub(super) fn from_op(value: Array2<Float>, op: Op) -> Self {
         let requires_grad = is_grad_enabled()
             && op.inputs().iter().any(|input| input.requires_grad());
         let op = if requires_grad { op } else { Op::Leaf };
@@ -141,7 +142,7 @@ impl Tensor {
     ///
     /// Panics if the value is currently borrowed mutably via
     /// [`value_mut`](Self::value_mut).
-    pub fn value(&self) -> Ref<'_, Array2<f64>> {
+    pub fn value(&self) -> Ref<'_, Array2<Float>> {
         self.0.value.borrow()
     }
 
@@ -149,7 +150,7 @@ impl Tensor {
     ///
     /// Changing the value of a tensor that is part of a recorded graph makes
     /// that graph's gradients wrong, so only do this between training steps.
-    pub fn value_mut(&self) -> RefMut<'_, Array2<f64>> {
+    pub fn value_mut(&self) -> RefMut<'_, Array2<Float>> {
         self.0.value.borrow_mut()
     }
 
@@ -163,7 +164,7 @@ impl Tensor {
     /// # Panics
     ///
     /// Panics if the tensor is not 1x1.
-    pub fn item(&self) -> f64 {
+    pub fn item(&self) -> Float {
         let value = self.value();
         assert_eq!(value.dim(), (1, 1), "item() needs a 1x1 tensor");
         value[(0, 0)]
@@ -173,7 +174,7 @@ impl Tensor {
     ///
     /// Only leaves keep their gradient. Intermediate results drop theirs
     /// during the backward pass to save memory.
-    pub fn grad(&self) -> Option<Ref<'_, Array2<f64>>> {
+    pub fn grad(&self) -> Option<Ref<'_, Array2<Float>>> {
         Ref::filter_map(self.0.grad.borrow(), Option::as_ref).ok()
     }
 
@@ -186,7 +187,7 @@ impl Tensor {
 
     /// Multiplies the gradient by `factor`, if there is one. Used by
     /// gradient clipping.
-    pub fn scale_grad(&self, factor: f64) {
+    pub fn scale_grad(&self, factor: Float) {
         if let Some(grad) = self.0.grad.borrow_mut().as_mut() {
             *grad *= factor;
         }
@@ -236,7 +237,7 @@ impl Tensor {
     ///
     /// Panics if `seed` does not have the shape of `self`, or if `self` does
     /// not require a gradient.
-    pub fn backward_with(&self, seed: Array2<f64>) {
+    pub fn backward_with(&self, seed: Array2<Float>) {
         assert_eq!(seed.dim(), self.shape(), "seed must match the shape");
         assert!(
             self.requires_grad(),
@@ -287,7 +288,7 @@ impl Tensor {
     /// Adds `grad` to this tensor's gradient. A tensor used twice (as in
     /// `x * x`) receives a contribution from each use, and the sum is its
     /// gradient: that is the multivariable chain rule.
-    fn accumulate_grad(&self, grad: Array2<f64>) {
+    fn accumulate_grad(&self, grad: Array2<Float>) {
         debug_assert_eq!(grad.dim(), self.shape(), "gradient shape mismatch");
         let mut slot = self.0.grad.borrow_mut();
         match slot.as_mut() {
@@ -301,7 +302,7 @@ impl Tensor {
         &self,
         rows: std::ops::Range<usize>,
         cols: std::ops::Range<usize>,
-        grad: &Array2<f64>,
+        grad: &Array2<Float>,
     ) {
         let shape = self.shape();
         let mut slot = self.0.grad.borrow_mut();

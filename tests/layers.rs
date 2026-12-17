@@ -1,8 +1,9 @@
 mod common;
 
-use common::{assert_close, random};
+use common::{TINY, assert_close, random};
 use ndarray::Array2;
-use nn::autograd::{Tensor, check_gradients, no_grad};
+use nn::Float;
+use nn::autograd::{GRADIENT_TOLERANCE, Tensor, check_gradients, no_grad};
 use nn::functions::{relu_grad, softmax_grad};
 use nn::{Layer, Optimizer};
 
@@ -10,7 +11,7 @@ use nn::{Layer, Optimizer};
 /// input and its parameters) against finite differences of
 /// `f(x) = sum(layer(x) * upstream)`.
 #[track_caller]
-fn check_layer_gradients(layer: &Layer, x: Array2<f64>, out_cols: usize) {
+fn check_layer_gradients(layer: &Layer, x: Array2<Float>, out_cols: usize) {
     let upstream = Tensor::new(random(x.nrows(), out_cols, -1.0, 1.0));
     let x = Tensor::param(x);
     let mut params = layer.params();
@@ -19,15 +20,18 @@ fn check_layer_gradients(layer: &Layer, x: Array2<f64>, out_cols: usize) {
     let error = check_gradients(&params, || {
         layer.forward(&x, false).mul(&upstream).sum()
     });
-    assert!(error < 1e-7, "relative gradient error {error}");
+    assert!(
+        error < GRADIENT_TOLERANCE,
+        "relative gradient error {error}"
+    );
 }
 
 /// Input gradient of `layer` for upstream gradient `upstream`.
 fn input_grad(
     layer: &Layer,
-    x: &Array2<f64>,
-    upstream: &Array2<f64>,
-) -> Array2<f64> {
+    x: &Array2<Float>,
+    upstream: &Array2<Float>,
+) -> Array2<Float> {
     let x = Tensor::param(x.clone());
     layer
         .forward(&x, false)
@@ -91,7 +95,7 @@ fn relu_gradient_matches_hand_written_rule() {
     assert_close(
         &input_grad(&Layer::new_relu(), &x, &upstream),
         &relu_grad(&x, &upstream),
-        1e-12,
+        TINY,
     );
     check_layer_gradients(&Layer::new_relu(), x, 5);
 }
@@ -106,7 +110,7 @@ fn softmax_gradient_matches_hand_written_jacobian() {
     assert_close(
         &input_grad(&Layer::new_softmax(), &x, &upstream),
         &softmax_grad(&s, &upstream),
-        1e-12,
+        TINY,
     );
     check_layer_gradients(&Layer::new_softmax(), x, 3);
 }

@@ -5,6 +5,7 @@
 //! [autograd](crate::autograd), so there is no `backward` method to write
 //! or get wrong.
 
+use crate::Float;
 use ndarray::Array2;
 use ndarray_rand::RandomExt;
 use ndarray_rand::rand::Rng;
@@ -99,7 +100,7 @@ impl Dense {
     /// number of inputs, so deep stacks neither blow up nor fade out at the
     /// start of training.
     pub fn new(n_inputs: usize, size: usize) -> Self {
-        let bound = 1.0 / (n_inputs as f64).sqrt();
+        let bound = 1.0 / (n_inputs as Float).sqrt();
         let weights = Array2::random(
             (n_inputs, size),
             Uniform::new_inclusive(-bound, bound).expect("finite bound"),
@@ -111,7 +112,8 @@ impl Dense {
     }
 
     pub fn forward(&self, inputs: &Tensor) -> Tensor {
-        inputs.matmul(&self.weights).add(&self.biases)
+        // `inputs · weights + biases` as one fused operation.
+        inputs.linear(&self.weights, &self.biases)
     }
 
     pub fn params(&self) -> Vec<Tensor> {
@@ -182,10 +184,10 @@ impl Dropout {
         inputs.mul(&Tensor::new(self.new_mask(inputs.shape())))
     }
 
-    fn new_mask(&self, shape: (usize, usize)) -> Array2<f64> {
+    fn new_mask(&self, shape: (usize, usize)) -> Array2<Float> {
         let (numerator, denominator) = self.frac;
         let keep_scale =
-            f64::from(denominator) / f64::from(denominator - numerator);
+            denominator as Float / (denominator - numerator) as Float;
         let mut rng = ndarray_rand::rand::rng();
 
         Array2::from_shape_simple_fn(shape, || {

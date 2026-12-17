@@ -1,13 +1,13 @@
 mod common;
 
-use common::random;
+use common::{TINY, random};
 use ndarray_rand::rand::SeedableRng;
 use ndarray_rand::rand::rngs::StdRng;
-use nn::Optimizer;
-use nn::autograd::{Tensor, check_gradients, no_grad};
+use nn::autograd::{GRADIENT_TOLERANCE, Tensor, check_gradients, no_grad};
 use nn::language_model::{TransformerLm, TransformerLmConfig, sample_batch};
 use nn::modules::{LayerNorm, MultiHeadAttention, TransformerBlock};
 use nn::text::CharVocab;
+use nn::{Float, Optimizer};
 
 /// Sum weighted by a fixed random matrix, so every output entry matters.
 fn weighted_sum(t: &Tensor, weights: &Tensor) -> Tensor {
@@ -22,7 +22,7 @@ fn layer_norm_normalizes_rows() {
     for row in y.value().rows() {
         let mean = row.mean().unwrap();
         let var = row.mapv(|v| (v - mean).powi(2)).mean().unwrap();
-        assert!(mean.abs() < 1e-10, "mean {mean}");
+        assert!(mean.abs() < TINY, "mean {mean}");
         assert!((var - 1.0).abs() < 1e-3, "variance {var}");
     }
 }
@@ -37,7 +37,10 @@ fn layer_norm_gradients_match_numeric() {
     params.push(x.clone());
     let error =
         check_gradients(&params, || weighted_sum(&norm.forward(&x), &w));
-    assert!(error < 1e-6, "relative gradient error {error}");
+    assert!(
+        error < GRADIENT_TOLERANCE,
+        "relative gradient error {error}"
+    );
 }
 
 #[test]
@@ -51,7 +54,10 @@ fn attention_gradients_match_numeric() {
     let error = check_gradients(&params, || {
         weighted_sum(&attention.forward(&x, &[3, 3], true), &w)
     });
-    assert!(error < 1e-6, "relative gradient error {error}");
+    assert!(
+        error < GRADIENT_TOLERANCE,
+        "relative gradient error {error}"
+    );
 }
 
 /// With a causal mask, output `t` must not depend on inputs after `t`, and
@@ -78,6 +84,12 @@ fn causal_attention_does_not_look_ahead_or_across_sequences() {
 }
 
 #[test]
+// ReLU kinks and f32 rounding make finite differences over a whole
+// network unreliable; this check needs f64.
+#[cfg_attr(
+    not(feature = "f64"),
+    ignore = "needs f64: cargo test --features f64"
+)]
 fn transformer_block_gradients_match_numeric() {
     let block = TransformerBlock::new(4, 2);
     let x = Tensor::param(random(4, 4, -1.0, 1.0));
@@ -87,7 +99,10 @@ fn transformer_block_gradients_match_numeric() {
     let error = check_gradients(&params, || {
         weighted_sum(&block.forward(&x, &[2, 2], true), &w)
     });
-    assert!(error < 1e-6, "relative gradient error {error}");
+    assert!(
+        error < GRADIENT_TOLERANCE,
+        "relative gradient error {error}"
+    );
 }
 
 #[test]
@@ -159,4 +174,70 @@ fn language_model_save_load_keeps_predictions() {
     let expected = no_grad(|| model.forward(&input)).value().clone();
     let actual = no_grad(|| loaded.forward(&input)).value().clone();
     assert_eq!(actual, expected);
+}
+
+// ---------------------------------------------------------------- fused ops
+
+/// Values and parameter gradients of `fused` and `unfused` agree.
+fn assert_same(params: &[Tensor], fused: Tensor, unfused: Tensor) {
+    let tol = 1e3 * TINY;
+    common::assert_close(&fused.value(), &unfused.value(), tol);
+    let grads = |out: Tensor| -> Vec<ndarray::Array2<Float>> {
+        for p in params {
+            p.zero_grad();
+        }
+        out.sum().backward();
+        params.iter().map(|p| p.grad().unwrap().clone()).collect()
+    };
+    let (a, b) = (grads(fused.mul(&fused)), grads(unfused.mul(&unfused)));
+    for (a, b) in a.iter().zip(&b) {
+        common::assert_close(a, b, tol);
+    }
+}
+
+#[test]
+fn fused_layer_norm_matches_composed() {
+    let norm = LayerNorm::new(5);
+    *norm.gamma.value_mut() = random(1, 5, 0.5, 1.5);
+    *norm.beta.value_mut() = random(1, 5, -0.5, 0.5);
+    let x = Tensor::param(random(4, 5, -3.0, 3.0));
+    let mut params = norm.params();
+    params.push(x.clone());
+    assert_same(&params, norm.forward(&x), norm.forward_unfused(&x));
+    let error = check_gradients(&params, || {
+        norm.forward(&x).mul(&norm.forward(&x)).sum()
+    });
+    assert!(error < GRADIENT_TOLERANCE, "{error}");
+}
+
+#[test]
+fn fused_attention_matches_composed() {
+    for causal in [false, true] {
+        let attention = MultiHeadAttention::new(6, 3);
+        let x = Tensor::param(random(7, 6, -1.0, 1.0));
+        let mut params = attention.params();
+        params.push(x.clone());
+        let lengths = [3, 1, 3];
+        assert_same(
+            &params,
+            attention.forward(&x, &lengths, causal),
+            attention.forward_unfused(&x, &lengths, causal),
+        );
+        let w = Tensor::new(random(7, 6, -1.0, 1.0));
+        let error = check_gradients(&params, || {
+            attention.forward(&x, &lengths, causal).mul(&w).sum()
+        });
+        assert!(error < GRADIENT_TOLERANCE, "causal {causal}: {error}");
+    }
+}
+
+#[test]
+fn fused_linear_matches_composed() {
+    let w = Tensor::param(random(4, 3, -1.0, 1.0));
+    let b = Tensor::param(random(1, 3, -1.0, 1.0));
+    let x = Tensor::param(random(5, 4, -1.0, 1.0));
+    let params = [w.clone(), b.clone(), x.clone()];
+    assert_same(&params, x.linear(&w, &b), x.matmul(&w).add(&b));
+    let error = check_gradients(&params, || x.linear(&w, &b).tanh().sum());
+    assert!(error < GRADIENT_TOLERANCE, "{error}");
 }

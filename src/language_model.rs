@@ -22,6 +22,7 @@
 //! one forward pass over a sequence of length `T` trains `T` predictions at
 //! once.
 
+use crate::Float;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::Path;
@@ -145,7 +146,7 @@ impl TransformerLm {
         &self,
         prompt: &[usize],
         n_tokens: usize,
-        temperature: f64,
+        temperature: Float,
         rng: &mut impl Rng,
     ) -> Vec<usize> {
         let mut tokens = prompt.to_vec();
@@ -175,11 +176,15 @@ impl TransformerLm {
 }
 
 /// Draws an index from `softmax(logits / temperature)`.
-fn sample(logits: &Array1<f64>, temperature: f64, rng: &mut impl Rng) -> usize {
+fn sample(
+    logits: &Array1<Float>,
+    temperature: Float,
+    rng: &mut impl Rng,
+) -> usize {
     let temperature = temperature.max(1e-6);
-    let max = logits.fold(f64::NEG_INFINITY, |acc, &v| acc.max(v));
+    let max = logits.fold(Float::NEG_INFINITY, |acc, &v| acc.max(v));
     let weights = logits.mapv(|v| ((v - max) / temperature).exp());
-    let mut target = rng.random::<f64>() * weights.sum();
+    let mut target = rng.random::<Float>() * weights.sum();
     for (i, &w) in weights.iter().enumerate() {
         target -= w;
         if target <= 0.0 {

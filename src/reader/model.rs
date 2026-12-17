@@ -1,3 +1,4 @@
+use crate::Float;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::Path;
@@ -50,7 +51,7 @@ pub struct SpanAnswer {
     pub end: usize,
     /// `start score + end score`; comparable across passages for the same
     /// question.
-    pub score: f64,
+    pub score: Float,
 }
 
 impl Reader {
@@ -138,7 +139,7 @@ impl Reader {
                         if j >= *offset && allowed[j - offset] {
                             0.0
                         } else {
-                            f64::NEG_INFINITY
+                            Float::NEG_INFINITY
                         }
                     },
                 ))
@@ -186,7 +187,7 @@ impl Reader {
                 .add(&start.cross_entropy(&[s]))
                 .add(&end.cross_entropy(&[e]));
         }
-        total.scale(1.0 / (2 * examples.len()) as f64)
+        total.scale(1.0 / (2 * examples.len()) as Float)
     }
 
     /// The best answer to `question` in `passage`: a span of at most

@@ -9,6 +9,7 @@
 //! 3. Check the gradients of a small network against finite differences.
 
 use ndarray::{Array2, array};
+use nn::Float;
 use nn::autograd::{Tensor, check_gradients};
 
 fn main() {
@@ -54,8 +55,8 @@ fn by_hand_vs_autograd() {
 fn fit_a_line() {
     println!("2. Fitting y = 2x - 1 with gradient descent");
 
-    let xs: Array2<f64> =
-        Array2::from_shape_fn((20, 1), |(i, _)| i as f64 / 10.0);
+    let xs: Array2<Float> =
+        Array2::from_shape_fn((20, 1), |(i, _)| i as Float / 10.0);
     let ys = xs.mapv(|x| 2.0 * x - 1.0);
     let (x, target) = (Tensor::new(xs), Tensor::new(ys));
 

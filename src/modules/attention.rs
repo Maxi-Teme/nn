@@ -1,3 +1,4 @@
+use crate::Float;
 use ndarray::Array2;
 use serde::{Deserialize, Serialize};
 
@@ -71,11 +72,34 @@ impl MultiHeadAttention {
     /// `x` holds the sequences as stacked rows, `lengths[i]` rows for
     /// sequence `i`. Returns the same shape.
     ///
+    /// The attention itself is one fused operation,
+    /// [`Tensor::attention`], which runs the (sequence, head) pairs on all
+    /// cores; [`forward_unfused`](Self::forward_unfused) spells out the
+    /// same computation step by step.
+    ///
     /// # Panics
     ///
     /// Panics if `lengths` does not add up to the number of rows or holds a
     /// zero.
     pub fn forward(
+        &self,
+        x: &Tensor,
+        lengths: &[usize],
+        causal: bool,
+    ) -> Tensor {
+        let q = self.query.forward(x);
+        let k = self.key.forward(x);
+        let v = self.value.forward(x);
+        let heads =
+            Tensor::attention(&q, &k, &v, lengths, self.n_heads, causal);
+        self.output.forward(&heads)
+    }
+
+    /// The same as [`forward`](Self::forward), built from basic autograd
+    /// operations: one slice, matrix product and softmax per sequence and
+    /// head. It is the readable version of the computation, and the tests
+    /// check the fused [`Tensor::attention`] against it. About 3x slower.
+    pub fn forward_unfused(
         &self,
         x: &Tensor,
         lengths: &[usize],
@@ -89,7 +113,7 @@ impl MultiHeadAttention {
         );
         assert!(lengths.iter().all(|&n| n > 0), "empty sequence");
         let head_dim = dim / self.n_heads;
-        let scale = 1.0 / (head_dim as f64).sqrt();
+        let scale = 1.0 / (head_dim as Float).sqrt();
 
         // All queries, keys and values at once: one matrix product each.
         let q = self.query.forward(x);
@@ -131,10 +155,10 @@ impl MultiHeadAttention {
 /// `seq_len x seq_len` matrix added to the attention scores: 0 where
 /// attention is allowed, `-inf` where it is not (above the diagonal, if
 /// `causal`).
-pub fn attention_mask(seq_len: usize, causal: bool) -> Array2<f64> {
+pub fn attention_mask(seq_len: usize, causal: bool) -> Array2<Float> {
     Array2::from_shape_fn((seq_len, seq_len), |(i, j)| {
         if causal && j > i {
-            f64::NEG_INFINITY
+            Float::NEG_INFINITY
         } else {
             0.0
         }

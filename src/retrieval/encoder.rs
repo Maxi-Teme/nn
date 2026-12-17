@@ -1,3 +1,4 @@
+use crate::Float;
 use std::ops::Range;
 
 use ndarray::Array2;
@@ -119,7 +120,7 @@ impl TextEncoder {
         // Mean pooling: average the rows of every sequence.
         let mut pooled = Vec::with_capacity(lengths.len());
         for range in ranges(&lengths) {
-            let n = range.len() as f64;
+            let n = range.len() as Float;
             pooled.push(x.slice_rows(range).sum_cols().scale(1.0 / n));
         }
         normalize_rows(&Tensor::concat_rows(&pooled))
@@ -131,7 +132,7 @@ impl TextEncoder {
         &self,
         sequences: &[Vec<usize>],
         batch: usize,
-    ) -> Array2<f64> {
+    ) -> Array2<Float> {
         let mut out = Array2::zeros((sequences.len(), self.config.dim));
         let non_empty: Vec<usize> = (0..sequences.len())
             .filter(|&i| !sequences[i].is_empty())

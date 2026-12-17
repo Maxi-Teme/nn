@@ -1,3 +1,4 @@
+use crate::Float;
 use ndarray::Array2;
 use ndarray_rand::RandomExt;
 use ndarray_rand::rand_distr::Normal;
@@ -20,7 +21,7 @@ pub struct Embedding {
 impl Embedding {
     /// Entries drawn from a normal distribution with standard deviation
     /// `std`.
-    pub fn new(vocab_size: usize, dim: usize, std: f64) -> Self {
+    pub fn new(vocab_size: usize, dim: usize, std: Float) -> Self {
         let table = Array2::random(
             (vocab_size, dim),
             Normal::new(0.0, std).expect("finite std"),

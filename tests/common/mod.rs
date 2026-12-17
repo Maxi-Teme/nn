@@ -4,11 +4,29 @@
 use ndarray::Array2;
 use ndarray_rand::RandomExt;
 use ndarray_rand::rand_distr::Uniform;
+use nn::Float;
+
+/// Tolerance for results that are exact up to rounding: tight in `f64`,
+/// looser in the default `f32`.
+#[cfg(not(feature = "f64"))]
+pub const TINY: Float = 1e-5;
+#[cfg(feature = "f64")]
+pub const TINY: Float = 1e-12;
+
+/// Step for finite differences in [`numeric_grad`].
+#[cfg(not(feature = "f64"))]
+const FD_EPS: Float = 1e-2;
+#[cfg(feature = "f64")]
+const FD_EPS: Float = 1e-6;
 
 /// Asserts that two arrays have the same shape and are element-wise within
 /// `tol` of each other.
 #[track_caller]
-pub fn assert_close(actual: &Array2<f64>, expected: &Array2<f64>, tol: f64) {
+pub fn assert_close(
+    actual: &Array2<Float>,
+    expected: &Array2<Float>,
+    tol: Float,
+) {
     assert_eq!(actual.shape(), expected.shape(), "shape mismatch");
     for ((idx, a), e) in actual.indexed_iter().zip(expected.iter()) {
         assert!(
@@ -20,16 +38,21 @@ pub fn assert_close(actual: &Array2<f64>, expected: &Array2<f64>, tol: f64) {
 }
 
 /// Random matrix with entries uniformly drawn from `[low, high)`.
-pub fn random(rows: usize, cols: usize, low: f64, high: f64) -> Array2<f64> {
+pub fn random(
+    rows: usize,
+    cols: usize,
+    low: Float,
+    high: Float,
+) -> Array2<Float> {
     Array2::random((rows, cols), Uniform::new(low, high).expect("low < high"))
 }
 
 /// Central finite-difference gradient of the scalar function `f` at `x`.
 pub fn numeric_grad(
-    x: &Array2<f64>,
-    f: impl Fn(&Array2<f64>) -> f64,
-) -> Array2<f64> {
-    let eps = 1e-6;
+    x: &Array2<Float>,
+    f: impl Fn(&Array2<Float>) -> Float,
+) -> Array2<Float> {
+    let eps = FD_EPS;
     let mut grad = Array2::zeros(x.raw_dim());
     for (idx, g) in grad.indexed_iter_mut() {
         let mut plus = x.clone();

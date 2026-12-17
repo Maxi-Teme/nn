@@ -1,3 +1,4 @@
+use crate::Float;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::Path;
@@ -39,7 +40,7 @@ impl Retriever {
 
     /// The `k` passages closest to `question`, best first:
     /// `(passage index, cosine similarity)`.
-    pub fn search(&self, question: &str, k: usize) -> Vec<(usize, f64)> {
+    pub fn search(&self, question: &str, k: usize) -> Vec<(usize, Float)> {
         let tokens = self.tokenizer.encode(question);
         if tokens.is_empty() {
             return Vec::new();

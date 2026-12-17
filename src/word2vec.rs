@@ -36,6 +36,7 @@
 //! The model is trained with autograd and Adam like everything else here;
 //! only the data preparation is specific to word2vec.
 
+use crate::Float;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::Path;
@@ -62,12 +63,12 @@ pub struct Word2VecConfig {
     pub negatives: usize,
     /// Subsampling threshold: tokens more frequent than this fraction of
     /// the corpus are dropped more and more often. 0 disables it.
-    pub subsample: f64,
+    pub subsample: Float,
     pub epochs: usize,
     /// Real pairs per training step.
     pub batch_size: usize,
     /// Adam learning rate.
-    pub learning_rate: f64,
+    pub learning_rate: Float,
 }
 
 impl Default for Word2VecConfig {
@@ -97,7 +98,7 @@ impl Word2Vec {
     /// Small random center vectors, zero context vectors (as in the
     /// original implementation).
     pub fn new(vocab_size: usize, dim: usize) -> Self {
-        let center = Embedding::new(vocab_size, dim, 0.5 / dim as f64);
+        let center = Embedding::new(vocab_size, dim, 0.5 / dim as Float);
         let context = Embedding::new(vocab_size, dim, 0.0);
         Self { center, context }
     }
@@ -137,7 +138,7 @@ impl Word2Vec {
             .log_sigmoid()
             .sum()
             .add(&negative.neg().log_sigmoid().sum());
-        log_likelihood.scale(-1.0 / centers.len() as f64)
+        log_likelihood.scale(-1.0 / centers.len() as Float)
     }
 
     /// Trains embeddings for a token sequence whose ids are below
@@ -146,7 +147,7 @@ impl Word2Vec {
         tokens: &[usize],
         vocab_size: usize,
         config: &Word2VecConfig,
-        mut on_epoch: impl FnMut(usize, f64),
+        mut on_epoch: impl FnMut(usize, Float),
     ) -> Self {
         let model = Self::new(vocab_size, config.dim);
         let params = model.params();
@@ -183,7 +184,7 @@ impl Word2Vec {
                 total_loss += loss.item();
                 n_batches += 1;
             }
-            on_epoch(epoch, total_loss / n_batches.max(1) as f64);
+            on_epoch(epoch, total_loss / n_batches.max(1) as Float);
         }
 
         model
@@ -194,14 +195,14 @@ impl Word2Vec {
     }
 
     /// The embedding of token `id`.
-    pub fn vector(&self, id: usize) -> Array1<f64> {
+    pub fn vector(&self, id: usize) -> Array1<Float> {
         self.center.table.value().row(id).to_owned()
     }
 
     /// The `k` tokens whose embeddings point most nearly in the same
     /// direction as `id`'s (highest cosine similarity), best first, without
     /// `id` itself.
-    pub fn most_similar(&self, id: usize, k: usize) -> Vec<(usize, f64)> {
+    pub fn most_similar(&self, id: usize, k: usize) -> Vec<(usize, Float)> {
         let query = self.vector(id);
         let mut similar = self.nearest(query.view(), k + 1);
         similar.retain(|&(other, _)| other != id);
@@ -212,11 +213,11 @@ impl Word2Vec {
     /// The `k` tokens with the highest cosine similarity to `vector`.
     pub fn nearest(
         &self,
-        vector: ArrayView1<f64>,
+        vector: ArrayView1<Float>,
         k: usize,
-    ) -> Vec<(usize, f64)> {
+    ) -> Vec<(usize, Float)> {
         let table = self.center.table.value();
-        let mut scores: Vec<(usize, f64)> = table
+        let mut scores: Vec<(usize, Float)> = table
             .rows()
             .into_iter()
             .enumerate()
@@ -241,7 +242,7 @@ impl Word2Vec {
 /// `a · b / (|a| |b|)`: 1 for the same direction, 0 for unrelated
 /// (orthogonal), -1 for opposite. Ignores length, which mostly reflects
 /// how often a token occurs.
-pub fn cosine_similarity(a: ArrayView1<f64>, b: ArrayView1<f64>) -> f64 {
+pub fn cosine_similarity(a: ArrayView1<Float>, b: ArrayView1<Float>) -> Float {
     let norms = a.dot(&a).sqrt() * b.dot(&b).sqrt();
     if norms == 0.0 { 0.0 } else { a.dot(&b) / norms }
 }
@@ -252,20 +253,20 @@ pub fn cosine_similarity(a: ArrayView1<f64>, b: ArrayView1<f64>) -> f64 {
 fn subsample(
     tokens: &[usize],
     counts: &[usize],
-    threshold: f64,
+    threshold: Float,
     rng: &mut impl Rng,
 ) -> Vec<usize> {
     if threshold <= 0.0 {
         return tokens.to_vec();
     }
-    let total = tokens.len() as f64;
+    let total = tokens.len() as Float;
     tokens
         .iter()
         .copied()
         .filter(|&token| {
-            let ratio = counts[token] as f64 / total / threshold;
+            let ratio = counts[token] as Float / total / threshold;
             let keep = ((ratio).sqrt() + 1.0) / ratio;
-            rng.random::<f64>() < keep
+            rng.random::<Float>() < keep
         })
         .collect()
 }
@@ -294,7 +295,7 @@ fn skip_gram_pairs(
 /// Draws tokens with probability proportional to `count^0.75`.
 struct NegativeSampler {
     /// Running sums of the weights; sampling is a binary search in it.
-    cumulative: Vec<f64>,
+    cumulative: Vec<Float>,
 }
 
 impl NegativeSampler {
@@ -303,7 +304,7 @@ impl NegativeSampler {
         let cumulative = counts
             .iter()
             .map(|&count| {
-                total += (count as f64).powf(0.75);
+                total += (count as Float).powf(0.75);
                 total
             })
             .collect();
@@ -312,7 +313,7 @@ impl NegativeSampler {
 
     fn sample(&self, rng: &mut impl Rng) -> usize {
         let total = *self.cumulative.last().expect("non-empty vocabulary");
-        let target = rng.random::<f64>() * total;
+        let target = rng.random::<Float>() * total;
         // First index whose running sum exceeds the target.
         self.cumulative
             .partition_point(|&sum| sum <= target)
