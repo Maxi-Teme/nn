@@ -6,19 +6,34 @@ use ndarray_rand::rand::{Rng, SeedableRng};
 use nn::Optimizer;
 use nn::autograd::check_gradients;
 use nn::reader::{
-    Reader, ReaderConfig, SpanExample, SpanSettings, recurring_span_examples,
+    Reader, ReaderConfig, SpanExample, SpanSettings, WordBoundaries,
+    recurring_span_examples,
 };
 use nn::text::Bpe;
 
-fn tiny_reader(vocab_size: usize) -> Reader {
-    Reader::new(ReaderConfig {
-        vocab_size,
-        max_question: 4,
-        max_len: 12,
-        dim: 8,
-        n_heads: 2,
-        n_layers: 1,
-    })
+/// A tokenizer without merges: every byte is a token, id = byte value.
+fn byte_tokenizer() -> Bpe {
+    let bpe = Bpe::train("", 256);
+    assert_eq!(bpe.vocab_size(), 256);
+    assert_eq!(bpe.token_bytes(b'a' as usize), b"a");
+    bpe
+}
+
+fn bytes(text: &str) -> Vec<usize> {
+    text.bytes().map(usize::from).collect()
+}
+
+fn tiny_reader(bpe: &Bpe) -> Reader {
+    Reader::new(
+        ReaderConfig {
+            max_question: 8,
+            max_len: 40,
+            dim: 8,
+            n_heads: 2,
+            n_layers: 1,
+        },
+        bpe,
+    )
 }
 
 // ------------------------------------------------------------ spans
@@ -99,21 +114,33 @@ fn long_passages_are_cut_around_the_answer() {
 // ------------------------------------------------------------ model
 
 #[test]
+fn word_boundaries_never_split_a_word() {
+    let words = WordBoundaries::new(&byte_tokenizer());
+    let tokens = bytes("Rus sell.");
+    let flags = |v: Vec<bool>| -> String {
+        v.into_iter().map(|b| if b { '1' } else { '0' }).collect()
+    };
+    // R u s _ s e l l .
+    assert_eq!(flags(words.starts(&tokens)), "100110001");
+    assert_eq!(flags(words.ends(&tokens)), "001100011");
+}
+
+#[test]
 fn reader_loss_gradients_match_numeric() {
-    let reader = tiny_reader(10);
+    let reader = tiny_reader(&byte_tokenizer());
     let mask = reader.mask_token();
     let examples = vec![
         SpanExample {
-            question: vec![1, mask, 2],
-            passage: vec![3, 4, 5, 6],
-            start: 1,
+            question: vec![b'q' as usize, mask],
+            passage: bytes(" ab cd"),
+            start: 0,
             end: 2,
         },
         SpanExample {
             question: vec![mask],
-            passage: vec![7, 8],
+            passage: bytes("xy"),
             start: 0,
-            end: 0,
+            end: 1,
         },
     ];
     let params = reader.params();
@@ -122,49 +149,79 @@ fn reader_loss_gradients_match_numeric() {
 }
 
 #[test]
-fn best_span_stays_inside_the_passage_and_length_limit() {
-    let reader = tiny_reader(10);
-    let passage = [3, 4, 5, 6, 7];
-    for max_answer in 1..4 {
-        let span = reader.answer(&[1, 2], &passage, max_answer).unwrap();
-        assert!(span.start <= span.end && span.end < passage.len());
-        assert!(span.end - span.start < max_answer);
-        assert!(span.score.is_finite());
+#[should_panic(expected = "word boundaries")]
+fn reader_loss_rejects_answers_inside_words() {
+    let reader = tiny_reader(&byte_tokenizer());
+    reader.loss(&[SpanExample {
+        question: vec![reader.mask_token()],
+        passage: bytes("Aryans"),
+        start: 2,
+        end: 2,
+    }]);
+}
+
+#[test]
+fn answers_are_whole_words_and_not_question_words() {
+    let bpe = byte_tokenizer();
+    let words = WordBoundaries::new(&bpe);
+    // Random weights: whatever it picks must follow the rules.
+    for seed in 0..5 {
+        let reader = tiny_reader(&bpe);
+        let passage = bytes("Flatland is a land of Aryans");
+        let (starts, ends) = (words.starts(&passage), words.ends(&passage));
+        for max_answer in 1..10 {
+            let span = reader
+                .answer(&bytes("Flatland?"), &passage, max_answer, &bpe)
+                .unwrap_or_else(|| panic!("seed {seed}: no answer"));
+            assert!(span.end - span.start < max_answer);
+            assert!(starts[span.start] && ends[span.end]);
+            let text = bpe.decode(&passage[span.start..=span.end]);
+            assert!(
+                nn::retrieval::words(&text).iter().any(|w| w != "flatland"),
+                "{text:?}"
+            );
+        }
     }
-    assert!(reader.answer(&[1], &[], 3).is_none());
+    assert!(tiny_reader(&bpe).answer(&[1], &[], 3, &bpe).is_none());
 }
 
 #[test]
 fn reader_save_load_round_trip() {
-    let reader = tiny_reader(10);
+    let bpe = byte_tokenizer();
+    let reader = tiny_reader(&bpe);
     let path = common::temp_path("reader.json");
     reader.save(&path).unwrap();
     let loaded = Reader::load(&path).unwrap();
+    let (q, p) = (bytes("who?"), bytes("an answer here"));
     assert_eq!(
-        reader.answer(&[1, 2], &[3, 4, 5], 2),
-        loaded.answer(&[1, 2], &[3, 4, 5], 2)
+        reader.answer(&q, &p, 4, &bpe),
+        loaded.answer(&q, &p, 4, &bpe)
     );
 }
 
-/// The question names one token; the answer is where that token sits in
-/// the passage. The reader must learn to match question and passage.
+/// The question names one symbol; the answer is where that symbol sits
+/// in the passage. The reader must learn to match question and passage.
+/// Punctuation bytes are used so that every token is a word of its own.
 #[test]
 fn reader_learns_to_find_the_question_token() {
-    let vocab = 12;
-    let reader = Reader::new(ReaderConfig {
-        vocab_size: vocab,
-        max_question: 2,
-        max_len: 10,
-        dim: 16,
-        n_heads: 2,
-        n_layers: 1,
-    });
+    let bpe = byte_tokenizer();
+    let reader = Reader::new(
+        ReaderConfig {
+            max_question: 2,
+            max_len: 10,
+            dim: 32,
+            n_heads: 4,
+            n_layers: 1,
+        },
+        &bpe,
+    );
     let mask = reader.mask_token();
     let mut rng = StdRng::seed_from_u64(3);
     let example = |rng: &mut StdRng| {
-        let mut tokens: Vec<usize> = (0..vocab).collect();
-        tokens.shuffle(rng);
-        let passage = tokens[..6].to_vec();
+        // "!" to ",": twelve symbols.
+        let mut symbols: Vec<usize> = (b'!'..=b',').map(usize::from).collect();
+        symbols.shuffle(rng);
+        let passage = symbols[..6].to_vec();
         let at = rng.random_range(0..6);
         SpanExample {
             question: vec![passage[at], mask],
@@ -175,7 +232,7 @@ fn reader_learns_to_find_the_question_token() {
     };
     let params = reader.params();
     let mut optimizer = Optimizer::adam(0.01);
-    for _ in 0..300 {
+    for _ in 0..400 {
         let batch: Vec<SpanExample> =
             (0..16).map(|_| example(&mut rng)).collect();
         let loss = reader.loss(&batch);
