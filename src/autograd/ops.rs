@@ -46,6 +46,7 @@ pub(super) enum Op {
     Ln(Tensor),
     Relu(Tensor),
     Sigmoid(Tensor),
+    LogSigmoid(Tensor),
     Tanh(Tensor),
     Clamp(Tensor, f64, f64),
 
@@ -57,6 +58,12 @@ pub(super) enum Op {
     // Row-wise normalizations.
     Softmax(Tensor),
     LogSoftmax(Tensor),
+
+    // Indexing.
+    GatherRows {
+        table: Tensor,
+        indices: Vec<usize>,
+    },
 }
 
 impl Op {
@@ -76,6 +83,7 @@ impl Op {
             Self::Ln(..) => "ln",
             Self::Relu(..) => "relu",
             Self::Sigmoid(..) => "sigmoid",
+            Self::LogSigmoid(..) => "log_sigmoid",
             Self::Tanh(..) => "tanh",
             Self::Clamp(..) => "clamp",
             Self::Sum(..) => "sum",
@@ -83,6 +91,7 @@ impl Op {
             Self::SumCols(..) => "sum_cols",
             Self::Softmax(..) => "softmax",
             Self::LogSoftmax(..) => "log_softmax",
+            Self::GatherRows { .. } => "gather_rows",
         }
     }
 
@@ -102,6 +111,7 @@ impl Op {
             | Self::Ln(x)
             | Self::Relu(x)
             | Self::Sigmoid(x)
+            | Self::LogSigmoid(x)
             | Self::Tanh(x)
             | Self::Clamp(x, ..)
             | Self::Sum(x)
@@ -109,6 +119,7 @@ impl Op {
             | Self::SumCols(x)
             | Self::Softmax(x)
             | Self::LogSoftmax(x) => vec![x],
+            Self::GatherRows { table, .. } => vec![table],
         }
     }
 
@@ -190,6 +201,10 @@ impl Op {
             }),
             // y = 1 / (1 + e^-x): dy/dx = y (1 - y).
             Self::Sigmoid(x) => push(x, &|| grad * &y.mapv(|y| y * (1.0 - y))),
+            // y = ln(sigmoid(x)): dy/dx = 1 - sigmoid(x) = sigmoid(-x).
+            Self::LogSigmoid(x) => {
+                push(x, &|| grad * &x.value().mapv(|x| 1.0 / (1.0 + x.exp())))
+            }
             // y = tanh x: dy/dx = 1 - y^2.
             Self::Tanh(x) => push(x, &|| grad * &y.mapv(|y| 1.0 - y * y)),
             // y = clamp(x, lo, hi): dy/dx = 1 inside the range, 0 where the
@@ -230,6 +245,18 @@ impl Op {
                 let softmax = y.mapv(f64::exp);
                 let total = grad.sum_axis(Axis(1)).insert_axis(Axis(1));
                 grad - &(softmax * &total)
+            }),
+
+            // Row r of y is row indices[r] of the table. Every lookup passes
+            // its gradient row back to the row it came from; a table row
+            // looked up twice gets both added.
+            Self::GatherRows { table, indices } => push(table, &|| {
+                let mut g = Array2::zeros(table.shape());
+                for (row, &index) in grad.rows().into_iter().zip(indices) {
+                    let mut target = g.row_mut(index);
+                    target += &row;
+                }
+                g
             }),
         }
 
@@ -380,6 +407,15 @@ impl Tensor {
         Tensor::from_op(value, Op::Sigmoid(self.clone()))
     }
 
+    /// Element-wise `ln(sigmoid(x))`, computed as
+    /// `min(x, 0) - ln(1 + e^-|x|)` so it stays finite for very negative
+    /// `x`, where `sigmoid(x)` rounds to 0.
+    pub fn log_sigmoid(&self) -> Tensor {
+        let value =
+            self.value().mapv(|v| v.min(0.0) - (-v.abs()).exp().ln_1p());
+        Tensor::from_op(value, Op::LogSigmoid(self.clone()))
+    }
+
     /// Element-wise hyperbolic tangent.
     pub fn tanh(&self) -> Tensor {
         let value = self.value().mapv(f64::tanh);
@@ -441,5 +477,30 @@ impl Tensor {
             row.mapv_inplace(|v| v - max - log_sum);
         }
         Tensor::from_op(value, Op::LogSoftmax(self.clone()))
+    }
+
+    /// Looks up rows: row `r` of the result is row `indices[r]` of `self`.
+    /// This is an embedding lookup: `self` is a table with one learned
+    /// vector per token, and only the rows that were looked up get a
+    /// gradient.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an index is out of range.
+    pub fn gather_rows(&self, indices: &[usize]) -> Tensor {
+        let table = self.value();
+        let rows = table.nrows();
+        if let Some(&bad) = indices.iter().find(|&&i| i >= rows) {
+            panic!("gather_rows: index {bad} out of range for {rows} rows");
+        }
+        let value = table.select(Axis(0), indices);
+        drop(table);
+        Tensor::from_op(
+            value,
+            Op::GatherRows {
+                table: self.clone(),
+                indices: indices.to_vec(),
+            },
+        )
     }
 }

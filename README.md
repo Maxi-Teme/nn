@@ -26,6 +26,10 @@ Apple's Accelerate framework, which is much faster on Apple Silicon.
   clipping
 - Learning-rate schedules: constant, step decay, warmup plus cosine decay
 - Mini-batch iteration (`data::batches`)
+- Text: corpus loading (a file or a folder of books, Project Gutenberg
+  headers stripped) and a byte-level BPE tokenizer
+- Embeddings: an `Embedding` lookup module and word2vec (skip-gram with
+  negative sampling) with nearest-neighbour search
 - Save and load models as JSON
 - Helpers: one-hot encoding, spiral test data
 
@@ -78,6 +82,7 @@ assert_eq!(*w.grad().unwrap(), array![[12.0, 16.0]]); // 2 * 2 * x
 ```sh
 cargo run --example autograd_basics        # autograd step by step
 cargo run --release --example optimizers   # SGD vs. momentum vs. Adam
+cargo run --release --example embeddings [corpus]  # BPE + word2vec
 cargo run --release --example nnfs         # spiral data with Sequential
 cargo run --release --example nnfs_manual  # same network, gradients by hand
 cargo run --release --example mnist        # needs the data below
@@ -86,6 +91,10 @@ cargo run --release --example mnist        # needs the data below
 The `mnist` example expects the four uncompressed MNIST files
 (`train-images.idx3-ubyte`, `train-labels.idx1-ubyte`,
 `t10k-images.idx3-ubyte`, `t10k-labels.idx1-ubyte`) in `data/mnist/`.
+
+The corpus examples take a text file or a folder of `.txt` files. Without
+one, they download Henri Poincaré's *The Foundations of Science* (public
+domain, Project Gutenberg #39713, about 1 MB) to `data/corpus/`.
 
 ## Development
 
