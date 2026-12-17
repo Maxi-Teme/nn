@@ -119,8 +119,9 @@ impl TransformerLm {
             .token_embedding
             .forward(&ids)
             .add(&self.position_embedding.forward(&positions));
+        let lengths = vec![seq_len; sequences.len()];
         for block in &self.blocks {
-            x = block.forward(&x, seq_len, true);
+            x = block.forward(&x, &lengths, true);
         }
         self.head.forward(&self.final_norm.forward(&x))
     }

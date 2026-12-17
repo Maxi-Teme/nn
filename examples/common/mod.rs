@@ -7,12 +7,19 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::str::FromStr;
 
-/// The default corpus: Henri Poincaré, "The Foundations of Science"
-/// (Science and Hypothesis, The Value of Science, Science and Method),
-/// about 1 MB of public-domain prose on geometry, number, probability and
-/// physics. Project Gutenberg ebook #39713.
-const DEFAULT_URL: &str = "https://www.gutenberg.org/ebooks/39713.txt.utf-8";
-const DEFAULT_PATH: &str = "data/corpus/foundations-of-science.txt";
+/// The default corpus: seven public-domain books of mathematical prose from
+/// Project Gutenberg (about 4 MB), as `(ebook number, file name)`. Kept in
+/// step with `scripts/download_maths_corpus.sh`.
+const DEFAULT_BOOKS: &[(u32, &str)] = &[
+    (39713, "poincare-foundations-of-science.txt"),
+    (57359, "venn-logic-of-chance.txt"),
+    (18440, "jevons-logic-deductive-and-inductive.txt"),
+    (16449, "conant-number-concept.txt"),
+    (22599, "smith-karpinski-hindu-arabic-numerals.txt"),
+    (26481, "cutler-romance-of-mathematics.txt"),
+    (201, "abbott-flatland.txt"),
+];
+const DEFAULT_DIR: &str = "data/corpus/maths";
 
 /// Command-line arguments: an optional corpus path and `--name value`
 /// options.
@@ -97,29 +104,33 @@ impl Args {
     }
 }
 
-/// The default book, downloaded with `curl` on first use.
+/// The default corpus folder, with any missing book downloaded with `curl`.
 pub fn default_corpus() -> PathBuf {
-    let path = PathBuf::from(DEFAULT_PATH);
-    if !path.exists() {
-        println!("downloading the default corpus to {DEFAULT_PATH} ...");
-        std::fs::create_dir_all(path.parent().unwrap())
-            .expect("create data/corpus");
+    let dir = PathBuf::from(DEFAULT_DIR);
+    std::fs::create_dir_all(&dir).expect("create data/corpus/maths");
+    for &(id, name) in DEFAULT_BOOKS {
+        let path = dir.join(name);
+        if path.exists() {
+            continue;
+        }
+        let url = format!("https://www.gutenberg.org/ebooks/{id}.txt.utf-8");
+        println!("downloading {name} ...");
         let status = Command::new("curl")
             .args(["--fail", "--location", "--silent", "--show-error"])
             .arg("--output")
             .arg(&path)
-            .arg(DEFAULT_URL)
+            .arg(&url)
             .status()
             .expect("run curl");
         if !status.success() {
             std::fs::remove_file(&path).ok();
             panic!(
-                "download failed; fetch {DEFAULT_URL} yourself, or pass the \
-                 path to any text file or folder of .txt files"
+                "download of {url} failed; pass the path to any text file or \
+                 folder of .txt files instead"
             );
         }
     }
-    path
+    dir
 }
 
 /// Truncates `s` to at most `max` characters, for printing.

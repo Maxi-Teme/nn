@@ -37,9 +37,10 @@ use crate::autograd::Tensor;
 ///
 /// # Shapes
 ///
-/// The input holds `batch` sequences of `seq_len` positions as stacked
-/// rows: `(batch * seq_len) x dim`. Attention runs per sequence, so no
-/// sequence ever sees another.
+/// The input holds several sequences as stacked rows, one row per
+/// position: `(total positions) x dim`. `lengths` says how many rows
+/// belong to each sequence, so sequences may differ in length and need no
+/// padding. Attention runs per sequence, so no sequence ever sees another.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MultiHeadAttention {
     pub n_heads: usize,
@@ -67,25 +68,40 @@ impl MultiHeadAttention {
         }
     }
 
-    /// `x` is `(batch * seq_len) x dim`; returns the same shape.
-    pub fn forward(&self, x: &Tensor, seq_len: usize, causal: bool) -> Tensor {
+    /// `x` holds the sequences as stacked rows, `lengths[i]` rows for
+    /// sequence `i`. Returns the same shape.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `lengths` does not add up to the number of rows or holds a
+    /// zero.
+    pub fn forward(
+        &self,
+        x: &Tensor,
+        lengths: &[usize],
+        causal: bool,
+    ) -> Tensor {
         let (rows, dim) = x.shape();
-        assert!(
-            seq_len > 0 && rows % seq_len == 0,
-            "{rows} rows are not whole sequences of length {seq_len}"
+        assert_eq!(
+            lengths.iter().sum::<usize>(),
+            rows,
+            "sequence lengths must add up to the {rows} rows"
         );
+        assert!(lengths.iter().all(|&n| n > 0), "empty sequence");
         let head_dim = dim / self.n_heads;
         let scale = 1.0 / (head_dim as f64).sqrt();
-        let mask = Tensor::new(attention_mask(seq_len, causal));
 
         // All queries, keys and values at once: one matrix product each.
         let q = self.query.forward(x);
         let k = self.key.forward(x);
         let v = self.value.forward(x);
 
-        let mut sequences = Vec::with_capacity(rows / seq_len);
-        for start in (0..rows).step_by(seq_len) {
+        let mut sequences = Vec::with_capacity(lengths.len());
+        let mut start = 0;
+        for &seq_len in lengths {
             let positions = start..start + seq_len;
+            start += seq_len;
+            let mask = Tensor::new(attention_mask(seq_len, causal));
             let mut heads = Vec::with_capacity(self.n_heads);
             for head in 0..self.n_heads {
                 let cols = head * head_dim..(head + 1) * head_dim;

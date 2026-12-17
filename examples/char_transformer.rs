@@ -3,8 +3,7 @@
 //! cargo run --release --example char_transformer [corpus] [--option value ...]
 //!
 //! Trains a model to predict the next token of the corpus (a text file or a
-//! folder of `.txt` files; by default Poincaré's "The Foundations of
-//! Science") and prints text it writes along the way. Early samples are
+//! folder of `.txt` files; by default seven public-domain maths books) and prints text it writes along the way. Early samples are
 //! noise; after a few hundred steps words appear; later the text takes on
 //! the look of the corpus, and with a large enough model and enough
 //! steps, some of its sense.

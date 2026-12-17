@@ -4,8 +4,8 @@
 //! cargo run --release --example embeddings [corpus] [--option value ...]
 //!
 //! `corpus` is a text file or a folder of `.txt` files. Without it, the
-//! example downloads Poincaré's "The Foundations of Science" (public
-//! domain). Results are saved to data/models/.
+//! example downloads seven public-domain maths books (about 4 MB). Results
+//! are saved to data/models/.
 //!
 //! Options (defaults in brackets): --vocab [4000] BPE vocabulary size,
 //! --dim [64] --window [4] --negatives [5] --epochs [5] --lr [0.003]

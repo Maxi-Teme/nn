@@ -4,6 +4,15 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// One text file of a corpus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Document {
+    /// The file name, to show where a passage came from.
+    pub source: String,
+    /// The cleaned text (see [`clean_text`]).
+    pub text: String,
+}
+
 /// Reads a text file, or every `.txt` file under a folder (recursively, in
 /// path order), and joins them with blank lines.
 ///
@@ -11,6 +20,13 @@ use std::path::{Path, PathBuf};
 /// headers and footers are removed, line endings become `\n`, and files that
 /// are not valid UTF-8 are read as Latin-1, which older Gutenberg files use.
 pub fn load_corpus(path: impl AsRef<Path>) -> io::Result<String> {
+    let documents = load_documents(path)?;
+    let texts: Vec<&str> = documents.iter().map(|d| d.text.as_str()).collect();
+    Ok(texts.join("\n\n"))
+}
+
+/// Like [`load_corpus`], but keeps the files apart, each with its name.
+pub fn load_documents(path: impl AsRef<Path>) -> io::Result<Vec<Document>> {
     let path = path.as_ref();
     let files = if path.is_dir() {
         let mut files = Vec::new();
@@ -27,14 +43,17 @@ pub fn load_corpus(path: impl AsRef<Path>) -> io::Result<String> {
         vec![path.to_path_buf()]
     };
 
-    let mut corpus = String::new();
-    for file in files {
-        if !corpus.is_empty() {
-            corpus.push_str("\n\n");
-        }
-        corpus.push_str(&clean_text(&decode(&fs::read(&file)?)));
-    }
-    Ok(corpus)
+    files
+        .into_iter()
+        .map(|file| {
+            let source = file.file_name().map_or_else(
+                || file.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            let text = clean_text(&decode(&fs::read(&file)?));
+            Ok(Document { source, text })
+        })
+        .collect()
 }
 
 fn collect_txt_files(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
