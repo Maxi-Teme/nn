@@ -75,22 +75,30 @@ trait Layerable {
     fn predict(&self, inputs: Array2<f64>) -> Array2<f64>;
 }
 
+const DEFAULT_LEARNING_RATE: f64 = 0.1;
+
+fn default_learning_rate() -> f64 {
+    DEFAULT_LEARNING_RATE
+}
+
 /// dense network layer with weights and biases
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Dense {
     weights: Array2<f64>,
     biases: Array1<f64>,
 
-    #[serde(skip_serializing, default)]
+    /// Saved with the model; files written before it was saved fall back to
+    /// the default.
+    #[serde(default = "default_learning_rate")]
     learning_rate: f64,
 
-    #[serde(skip_serializing, default)]
+    #[serde(skip)]
     last_inputs: Array2<f64>,
-    #[serde(skip_serializing, default)]
+    #[serde(skip)]
     dweights: Array2<f64>,
-    #[serde(skip_serializing, default)]
+    #[serde(skip)]
     dbiases: Array1<f64>,
-    #[serde(skip_serializing, default)]
+    #[serde(skip)]
     dinputs: Array2<f64>,
 }
 
@@ -107,7 +115,7 @@ impl Dense {
             ),
             biases: Array1::<f64>::zeros(size),
 
-            learning_rate: learning_rate.unwrap_or(0.1),
+            learning_rate: learning_rate.unwrap_or(DEFAULT_LEARNING_RATE),
 
             last_inputs: Array2::<f64>::zeros((0, 0)),
             dweights: Array2::<f64>::zeros((0, 0)),
@@ -146,29 +154,52 @@ impl Layerable for Dense {
     }
 }
 
-/// dropout network layer with dropout mask
+/// Inverted dropout layer.
+///
+/// During training every input is zeroed with probability
+/// `p = numerator / denominator` and the surviving inputs are scaled by
+/// `1 / (1 - p)`, so the expected activation stays the same. At inference
+/// (`predict`) the layer is therefore the identity.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Dropout {
-    #[serde(skip_serializing, default)]
-    mask: Array1<f64>,
+    n_inputs: usize,
     frac: (u32, u32),
+
+    /// Mask of the last forward pass, one entry per input element.
+    #[serde(skip)]
+    mask: Array2<f64>,
 }
 
 impl Dropout {
+    /// Creates a dropout layer that drops `numerator / denominator` of its
+    /// inputs.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless `numerator < denominator`.
     pub fn new(n_inputs: usize, numerator: u32, denominator: u32) -> Self {
+        assert!(
+            numerator < denominator,
+            "dropout rate {numerator}/{denominator} must be in [0, 1)"
+        );
         Self {
-            mask: Array1::<f64>::ones(n_inputs),
+            n_inputs,
             frac: (numerator, denominator),
+            mask: Array2::zeros((0, 0)),
         }
     }
 
-    fn update_mask(&mut self) -> Array1<f64> {
+    fn new_mask(&self, shape: (usize, usize)) -> Array2<f64> {
+        let (numerator, denominator) = self.frac;
+        let keep_scale =
+            f64::from(denominator) / f64::from(denominator - numerator);
         let mut rng = ndarray_rand::rand::rng();
-        Array1::<f64>::ones(self.mask.len()).map(|i| {
-            if rng.random_ratio(self.frac.0, self.frac.1) {
-                0f64
+
+        Array2::from_shape_simple_fn(shape, || {
+            if rng.random_ratio(numerator, denominator) {
+                0.0
             } else {
-                *i
+                keep_scale
             }
         })
     }
@@ -176,7 +207,13 @@ impl Dropout {
 
 impl Layerable for Dropout {
     fn forward(&mut self, inputs: Array2<f64>) -> Array2<f64> {
-        self.update_mask();
+        assert_eq!(
+            inputs.ncols(),
+            self.n_inputs,
+            "Dropout layer expected {} inputs",
+            self.n_inputs
+        );
+        self.mask = self.new_mask(inputs.dim());
 
         inputs * &self.mask
     }
@@ -186,22 +223,20 @@ impl Layerable for Dropout {
     }
 
     fn predict(&self, inputs: Array2<f64>) -> Array2<f64> {
-        inputs * &self.mask
+        inputs
     }
 }
 
 /// rectified linear activation function layer
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct ReLU {
-    #[serde(skip_serializing, default)]
+    #[serde(skip)]
     last_inputs: Array2<f64>,
 }
 
 impl ReLU {
     pub fn new() -> Self {
-        Self {
-            last_inputs: Array2::<f64>::zeros((0, 0)),
-        }
+        Self::default()
     }
 }
 
@@ -222,29 +257,29 @@ impl Layerable for ReLU {
 }
 
 /// Softmax activation function layer
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Softmax {
-    #[serde(skip_serializing, default)]
-    last_inputs: Array2<f64>,
+    /// Softmax outputs of the last forward pass; the Jacobian is built from
+    /// these, not from the inputs.
+    #[serde(skip)]
+    last_outputs: Array2<f64>,
 }
 
 impl Softmax {
     pub fn new() -> Self {
-        Self {
-            last_inputs: Array2::<f64>::zeros((0, 0)),
-        }
+        Self::default()
     }
 }
 
 impl Layerable for Softmax {
     fn forward(&mut self, inputs: Array2<f64>) -> Array2<f64> {
-        self.last_inputs = inputs.clone();
+        self.last_outputs = softmax(&inputs);
 
-        softmax(&self.last_inputs)
+        self.last_outputs.clone()
     }
 
     fn backward(&mut self, dvalues: &Array2<f64>) -> Array2<f64> {
-        softmax_grad(&self.last_inputs, dvalues)
+        softmax_grad(&self.last_outputs, dvalues)
     }
 
     fn predict(&self, inputs: Array2<f64>) -> Array2<f64> {

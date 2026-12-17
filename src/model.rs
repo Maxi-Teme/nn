@@ -56,10 +56,16 @@ impl Sequential {
     }
 }
 
+impl Default for Sequential {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Model for Sequential {
     fn fit(&mut self, inputs: &Array2<f64>, labels: &Array2<f64>) {
         assert!(
-            self.layers.len() > 0,
+            !self.layers.is_empty(),
             "Expected Sequential model to have at least one layer"
         );
         assert!(inputs.iter().all(|i| !i.is_nan() && !i.is_infinite()));
@@ -131,13 +137,23 @@ mod test {
         model.add_layer(Layer::new_dropout(4, 9, 10));
         model.set_loss_fn(Loss::new_scce());
 
-        model.save("data/models/save_load_model_test.json").unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "nn-save_load_model_test-{}.json",
+            std::process::id()
+        ));
 
-        let mut loaded_model =
-            Sequential::load("data/models/save_load_model_test.json").unwrap();
+        model.save(&path).unwrap();
 
+        let mut loaded_model = Sequential::load(&path).unwrap();
         loaded_model.set_learing_rate(0.05);
 
-        model.save("data/models/save_load_model_test.json").unwrap();
+        // Saving the loaded model again must round-trip as well.
+        loaded_model.save(&path).unwrap();
+        let reloaded_model = Sequential::load(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        let inputs = ndarray::array![[0.5, -1.0], [2.0, 0.25]];
+        assert_eq!(loaded_model.predict(&inputs), model.predict(&inputs));
+        assert_eq!(reloaded_model.predict(&inputs), model.predict(&inputs));
     }
 }

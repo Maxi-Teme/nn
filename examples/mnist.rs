@@ -1,9 +1,12 @@
-use ndarray::{Array1, Array2, s};
+use ndarray::{Array1, Array2, Axis};
+use ndarray_rand::rand::seq::SliceRandom;
 use nn::conversions::one_hot_encode;
 use nn::{Layer, Loss, Model, Sequential};
 
-pub fn load_mnist_dataset()
--> ((Array2<f64>, Array2<f64>), (Array2<f64>, Array2<f64>)) {
+/// Inputs and one-hot encoded labels.
+type Dataset = (Array2<f64>, Array2<f64>);
+
+pub fn load_mnist_dataset() -> (Dataset, Dataset) {
     let image_size = 28 * 28;
 
     let x_train_raw: Vec<f64> =
@@ -66,7 +69,7 @@ fn main() {
     let batch_size = 10000;
     let learning_rate = 0.1;
 
-    let ((x_train, y_train), _) = load_mnist_dataset();
+    let ((x_train, y_train), (x_test, y_test)) = load_mnist_dataset();
 
     let mut model = Sequential::new();
     model.add_layer(Layer::new_dense(
@@ -83,48 +86,48 @@ fn main() {
     ));
     model.set_loss_fn(Loss::new_scce());
 
-    println!("Training data has {} datapoints.\n", x_train.shape()[0]);
-    println!("Starting training\n");
+    let n_samples = x_train.nrows();
+    let number_of_batches = n_samples.div_ceil(batch_size);
 
-    let number_of_batches =
-        (x_train.shape()[0] as f64 / batch_size as f64).floor() as i32;
-
+    println!("Training data has {n_samples} datapoints.\n");
     println!(
-        "\nWill train {} epochs each with {} batches of size {}",
-        epochs, number_of_batches, batch_size
+        "Will train {epochs} epochs each with {number_of_batches} batches \
+         of size {batch_size}"
     );
+
+    let mut rng = ndarray_rand::rand::rng();
+    let mut indices: Vec<usize> = (0..n_samples).collect();
 
     for e in 0..epochs {
         println!("\nEpoch: {}", e + 1);
 
-        for i in 0..number_of_batches {
-            let start = i * batch_size;
-            let end = start + batch_size;
+        indices.shuffle(&mut rng);
 
-            let x_batch = x_train.slice(s![start..end, ..]).to_owned();
-            let y_batch = y_train.slice(s![start..end, ..]).to_owned();
+        // The last batch may be smaller than `batch_size`.
+        for (i, batch) in indices.chunks(batch_size).enumerate() {
+            let x_batch = x_train.select(Axis(0), batch);
+            let y_batch = y_train.select(Axis(0), batch);
 
             model.fit(&x_batch, &y_batch);
 
             println!(
                 "[{}/{}]: loss: {:.4} acc: {:.4}",
-                end,
-                x_train.nrows(),
+                i * batch_size + batch.len(),
+                n_samples,
                 model.loss(&x_batch, &y_batch),
                 model.accuracy(&x_batch, &y_batch),
             );
         }
     }
 
+    std::fs::create_dir_all("data/models").unwrap();
     model.save("data/models/mnist.json").unwrap();
 
     let loaded_model = Sequential::load("data/models/mnist.json").unwrap();
 
-    let x_test = x_train.slice(s![0..4usize, ..]).to_owned();
-    let y_test = y_train.slice(s![0..4usize, ..]).to_owned();
-
     println!(
-        "loaded model acc: {:.4}",
+        "\nloaded model on test set: loss: {:.4} acc: {:.4}",
+        loaded_model.loss(&x_test, &y_test),
         loaded_model.accuracy(&x_test, &y_test),
     );
 }

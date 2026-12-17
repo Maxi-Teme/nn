@@ -5,7 +5,7 @@ use nn::helpers;
 
 fn main() {
     let n_epochs = 10000;
-    let learning_rate = 1.0;
+    let mut learning_rate = 1.0;
 
     let n_inputs = 2;
     let hidden_layer_size = 64;
@@ -40,10 +40,11 @@ fn main() {
 
         if e % 200 == 0 {
             println!("\nepoch {}/{}", e, n_epochs);
-            println!("loss: {}", &model.loss(&x, &y));
-            println!("acc: {}", &model.accuracy(&x, &y));
+            println!("loss: {}", model.loss(&x, &y));
+            println!("acc: {}", model.accuracy(&x, &y));
 
-            model.set_learing_rate(learning_rate * 0.9);
+            learning_rate *= 0.9;
+            model.set_learing_rate(learning_rate);
         }
     }
 }

@@ -19,8 +19,10 @@ pub fn clamp64<D: Dimension>(arr: &mut Array<f64, D>) {
     arr.map_inplace(|i| {
         if i.is_nan() {
             *i = 0.0
-        } else if i.is_infinite() {
+        } else if *i == f64::INFINITY {
             *i = f64::MAX
+        } else if *i == f64::NEG_INFINITY {
+            *i = f64::MIN
         }
     });
 }

@@ -52,11 +52,12 @@ fn main() {
 
         if e % 200 == 0 {
             println!("\nepoch {}/{}", e, n_epochs);
-            println!("loss: {}", &loss);
-            println!("acc: {}", &accuracy);
+            println!("loss: {}", loss);
+            println!("acc: {}", accuracy);
         }
 
-        let grad_out = softmax_and_ccr_grad(&z_out, &y);
+        // expects the softmax outputs, not the logits
+        let grad_out = softmax_and_ccr_grad(&a_out, &y);
 
         let d_weights_out = a_2.t().dot(&grad_out);
         // let d_weights_out = a_1.t().dot(&grad_out);

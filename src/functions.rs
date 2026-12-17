@@ -17,7 +17,7 @@ pub fn softmax(inputs: &Array2<f64>) -> Array2<f64> {
     Zip::from(result.axis_iter_mut(Axis(0)))
         .and(inputs.axis_iter(Axis(0)))
         .for_each(|mut result, row| {
-            let max = row.fold(f64::EPSILON, |acc, x| x.max(acc));
+            let max = row.fold(f64::NEG_INFINITY, |acc, x| x.max(acc));
             let exps = row.map(|x| (x - max).exp());
 
             result.assign(&(&exps / exps.sum()));
@@ -70,6 +70,12 @@ pub fn softmax_and_ccr_grad(
 // cost functions
 //
 
+/// Keeps probabilities away from 0 and 1 so that `ln` and division stay
+/// finite. Used by both the loss and its gradient so they agree.
+fn clip_probability(p: f64) -> f64 {
+    p.clamp(f64::EPSILON, 1.0 - f64::EPSILON)
+}
+
 pub fn ccr_mean(predictions: &Array2<f64>, targets: &Array2<f64>) -> f64 {
     ccr(predictions, targets).mean().unwrap()
 }
@@ -77,11 +83,11 @@ pub fn ccr_mean(predictions: &Array2<f64>, targets: &Array2<f64>) -> f64 {
 fn ccr(predictions: &Array2<f64>, targets: &Array2<f64>) -> Array1<f64> {
     -(predictions * targets)
         .sum_axis(Axis(1))
-        .map(|i| i.clamp(f64::EPSILON, 1.0 - f64::EPSILON).ln())
+        .mapv(|p| clip_probability(p).ln())
 }
 
 pub fn ccr_grad(dvalues: &Array2<f64>, targets: &Array2<f64>) -> Array2<f64> {
-    let dinputs = -targets / dvalues;
+    let dinputs = -targets / dvalues.mapv(clip_probability);
     dinputs / targets.nrows() as f64
 }
 
@@ -90,7 +96,7 @@ pub fn ccr_grad(dvalues: &Array2<f64>, targets: &Array2<f64>) -> Array2<f64> {
 
 pub fn accuracy(predictions: &Array2<f64>, targets: &Array2<f64>) -> f64 {
     let predicted_class_indices = argmax(predictions).map(|i| *i as f64);
-    let target_class_indices = one_hot_decode(&targets);
+    let target_class_indices = one_hot_decode(targets);
 
     let correct: f64 = Zip::from(&predicted_class_indices)
         .and(&target_class_indices)
@@ -163,10 +169,10 @@ mod test {
         let dinputs2 = ccr_grad(&softmax_outputs, &class_targets);
         let dvalues2 = softmax_grad(&softmax_outputs, &dinputs2);
 
-        println!("{}", &dvalues1);
-        println!("{}", &dvalues2);
+        println!("{}", dvalues1);
+        println!("{}", dvalues2);
 
-        for (one, two) in dvalues1.into_iter().zip(dvalues2.into_iter()) {
+        for (one, two) in dvalues1.into_iter().zip(dvalues2) {
             assert!((one - two).abs() < 10e-16, "|{} - {}| > 10e-16", one, two);
         }
     }

@@ -104,7 +104,7 @@ impl LossFn for CategoricalCrossEntorpy {
         dvalues: &Array2<f64>,
         targets: &Array2<f64>,
     ) -> Array2<f64> {
-        ccr_grad(&dvalues, targets)
+        ccr_grad(dvalues, targets)
     }
 }
 
