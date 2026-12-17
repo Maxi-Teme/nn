@@ -158,12 +158,32 @@ impl Op {
         &self,
         grad: &Array2<f64>,
         y: &Array2<f64>,
-    ) -> Vec<(Tensor, Array2<f64>)> {
+    ) -> Vec<InputGrad> {
+        // A slice passes its gradient back to the region it came from; the
+        // rest of the input did not affect the output. Instead of building
+        // a mostly-zero array the size of the input (expensive when
+        // attention slices every head out of a large matrix), it returns
+        // only the region, which is added in place.
+        if let Self::Slice { input, rows, cols } = self {
+            if !input.requires_grad() {
+                return Vec::new();
+            }
+            return vec![InputGrad {
+                input: input.clone(),
+                grad: grad.clone(),
+                region: Some((rows.clone(), cols.clone())),
+            }];
+        }
+
         let mut grads = Vec::new();
         // Only spend work on inputs that need a gradient.
         let mut push = |x: &'_ Tensor, g: &dyn Fn() -> Array2<f64>| {
             if x.requires_grad() {
-                grads.push((x.clone(), g()));
+                grads.push(InputGrad {
+                    input: x.clone(),
+                    grad: g(),
+                    region: None,
+                });
             }
         };
 
@@ -196,7 +216,7 @@ impl Op {
             Self::Scale(x, c) => push(x, &|| grad * *c),
             // y = x^p: dy/dx = p * x^(p-1).
             Self::Powf(x, p) => {
-                push(x, &|| grad * &x.value().mapv(|v| p * v.powf(p - 1.0)))
+                push(x, &|| grad * &x.value().mapv(|v| p * pow(v, p - 1.0)))
             }
 
             // Y = A B, with A (n x k), B (k x m), Y (n x m).
@@ -283,13 +303,8 @@ impl Op {
                 g
             }),
 
-            // A slice passes its gradient back to the region it came from;
-            // the rest of the input did not affect the output.
-            Self::Slice { input, rows, cols } => push(input, &|| {
-                let mut g = Array2::zeros(input.shape());
-                g.slice_mut(s![rows.clone(), cols.clone()]).assign(grad);
-                g
-            }),
+            // Handled before the match.
+            Self::Slice { .. } => unreachable!(),
             // Concatenation is the reverse: cut the gradient into the pieces
             // that came from each part.
             Self::ConcatRows(parts) => {
@@ -329,6 +344,15 @@ impl Op {
     }
 }
 
+/// The gradient for one input of an op.
+pub(super) struct InputGrad {
+    pub input: Tensor,
+    pub grad: Array2<f64>,
+    /// `None`: `grad` has the input's shape. `Some((rows, cols))`: `grad`
+    /// covers only that block of the input, the rest is zero.
+    pub region: Option<(Range<usize>, Range<usize>)>,
+}
+
 /// Sums `grad` down to `shape`, undoing a broadcast.
 ///
 /// If a `1 x m` bias was added to an `n x m` batch, the forward pass used
@@ -342,6 +366,19 @@ fn unbroadcast(mut grad: Array2<f64>, shape: (usize, usize)) -> Array2<f64> {
         grad = grad.sum_axis(Axis(1)).insert_axis(Axis(1));
     }
     grad
+}
+
+/// `v^p`, with the common exponents computed without the (slow) general
+/// `powf`.
+fn pow(v: f64, p: f64) -> f64 {
+    match p {
+        1.0 => v,
+        2.0 => v * v,
+        0.5 => v.sqrt(),
+        -0.5 => 1.0 / v.sqrt(),
+        -1.5 => 1.0 / (v * v.sqrt()),
+        _ => v.powf(p),
+    }
 }
 
 /// Shape of `a op b` under broadcasting: each dimension must match or be 1
@@ -423,7 +460,7 @@ impl Tensor {
 
     /// Element-wise `self^p`.
     pub fn powf(&self, p: f64) -> Tensor {
-        let value = self.value().mapv(|v| v.powf(p));
+        let value = self.value().mapv(|v| pow(v, p));
         Tensor::from_op(value, Op::Powf(self.clone(), p))
     }
 
