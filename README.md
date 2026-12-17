@@ -259,7 +259,10 @@ The runs write to `data/runs/<preset>/`:
 - `log.csv`: step, tokens, training loss, validation loss (on the same 64
   fixed windows for every run), learning rate, hours.
 - `samples.txt`: 80 tokens written after "The resistor" at every
-  evaluation (`--prompt` changes it).
+  evaluation (`--prompt` changes it). The console shows only a progress
+  bar with the latest losses, learning rate, speed and time left, and a
+  longer sample at the end; `--show-samples true` prints each sample there
+  too.
 - `summary.json` at the end, with the validation loss on 512 windows.
 
 `scaling_report.py` prints a table of the finished runs, fits a power law

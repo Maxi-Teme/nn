@@ -31,7 +31,9 @@
 //!   again resumes from it (its settings win over the options).
 //! - `log.csv`: step, tokens seen, mean training loss since the last
 //!   evaluation, validation loss, learning rate, hours of training.
-//! - `samples.txt`: text the model writes at every evaluation.
+//! - `samples.txt`: text the model writes at every evaluation (shown on
+//!   the console too with `--show-samples true`; by default only the
+//!   progress bar is, and a longer sample at the end).
 //! - `summary.json`: written at the end, with the final validation loss on
 //!   more windows; `scripts/scaling_report.py` compares the runs.
 //!
@@ -39,7 +41,8 @@
 //! [data/corpus/electronics/tokens], --out [data/runs/<preset>],
 //! --tokens-per-param [20], --tokens (a fixed budget instead, e.g. for a
 //! smoke test), --batch [16], --lr (preset), --evals [50] evaluations per
-//! run, --checkpoint-minutes [15], --prompt ["The resistor"].
+//! run, --checkpoint-minutes [15], --prompt ["The resistor"],
+//! --show-samples [false].
 
 mod common;
 
@@ -48,6 +51,7 @@ use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use indicatif::{ProgressBar, ProgressStyle};
 use nn::Float;
 use nn::autograd::no_grad;
 use nn::language_model::{
@@ -132,6 +136,7 @@ fn main() -> Result<(), NNError> {
     let n_evals = args.get("evals", 50usize).max(1);
     let checkpoint_minutes = args.get("checkpoint-minutes", 15.0f64);
     let prompt: String = args.get("prompt", "The resistor".to_owned());
+    let show_samples = args.get("show-samples", false);
     args.finish();
 
     let data = PathBuf::from(data);
@@ -265,22 +270,37 @@ fn main() -> Result<(), NNError> {
     let seconds =
         |start: &Instant| seconds_before + start.elapsed().as_secs_f64();
 
+    let bar = ProgressBar::new(run.total_steps as u64)
+        .with_position(first_step as u64)
+        .with_style(
+            ProgressStyle::with_template(
+                "{bar:30.cyan/blue} {percent:>3}%  step {pos}/{len}  {msg}",
+            )
+            .expect("valid template")
+            .progress_chars("=> "),
+        );
+    let (mut last_train, mut last_val) = (String::from("-"), String::from("-"));
     for step in first_step..=run.total_steps {
         let finished = step == run.total_steps;
         if step % run.eval_every == 0 || finished {
             let loss = val_loss(&eval_starts);
             let train_loss = if loss_count > 0 {
-                format!("{:.4}", loss_sum / loss_count as Float)
+                format!("{:.3}", loss_sum / loss_count as Float)
             } else {
-                String::new()
+                String::from("-")
             };
             let hours = seconds(&session_start) / 3600.0;
             let mut log =
                 OpenOptions::new().append(true).open(out.join("log.csv"))?;
             writeln!(
                 log,
-                "{step},{},{train_loss},{loss:.4},{:.6},{hours:.4}",
+                "{step},{},{},{loss:.4},{:.6},{hours:.4}",
                 step * tokens_per_step,
+                if loss_count > 0 {
+                    format!("{:.4}", loss_sum / loss_count as Float)
+                } else {
+                    String::new()
+                },
                 schedule.at(step)
             )?;
             let text = decode(
@@ -295,27 +315,36 @@ fn main() -> Result<(), NNError> {
                 samples,
                 "--- step {step}, validation loss {loss:.3}\n{text}\n"
             )?;
-            let done = step as f64 / run.total_steps as f64;
-            let left = if step > first_step {
-                let per_step = session_start.elapsed().as_secs_f64()
-                    / (step - first_step) as f64;
-                format!(
-                    ", {:.0} ms/step, {:.1} h left",
-                    per_step * 1000.0,
-                    per_step * (run.total_steps - step) as f64 / 3600.0
-                )
-            } else {
-                String::new()
-            };
-            println!(
-                "step {step:6} ({:5.1} %)  train {train_loss:6}  val {loss:.3}  \
-                 lr {:.1e}{left}\n  {:?}",
-                100.0 * done,
-                schedule.at(step),
-                common::preview(&text, 120)
-            );
+            if show_samples {
+                bar.println(format!(
+                    "step {step}: {:?}",
+                    common::preview(&text, 120)
+                ));
+            }
+            last_val = format!("{loss:.3}");
+            last_train = train_loss;
             loss_sum = 0.0;
             loss_count = 0;
+        }
+
+        if step % 20 == 0 || finished {
+            let per_step = if step > first_step {
+                session_start.elapsed().as_secs_f64()
+                    / (step - first_step) as f64
+            } else {
+                0.0
+            };
+            bar.set_position(step as u64);
+            bar.set_message(format!(
+                "train {last_train:>6}  val {last_val:>6}  lr {:.1e}  {:.0} ms/step  ETA {}",
+                schedule.at(step),
+                per_step * 1000.0,
+                if per_step > 0.0 {
+                    duration(per_step * (run.total_steps - step) as f64)
+                } else {
+                    "?".to_owned()
+                }
+            ));
         }
 
         let save_due =
@@ -365,9 +394,9 @@ fn main() -> Result<(), NNError> {
         &summary,
     )?;
     println!(
-        "final validation loss {:.3} after {:.1} h; wrote {}",
+        "final validation loss {:.3} after {} of training; wrote {}",
         summary.final_val_loss,
-        summary.hours,
+        duration(summary.hours * 3600.0),
         out.join("summary.json").display()
     );
     let text = decode(
@@ -427,4 +456,17 @@ fn truncate_log(path: &Path, first_step: usize) -> Result<(), NNError> {
         .collect();
     std::fs::write(path, kept.join("\n") + "\n")?;
     Ok(())
+}
+
+/// Seconds as "1 h 02 min", "4 min 05 s" or "12 s".
+fn duration(seconds: f64) -> String {
+    let s = seconds.round() as u64;
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 {
+        format!("{h} h {m:02} min")
+    } else if m > 0 {
+        format!("{m} min {s:02} s")
+    } else {
+        format!("{s} s")
+    }
 }

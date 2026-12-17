@@ -13,7 +13,9 @@
 //! 1. `textbooks.jsonl` and `manuals.jsonl`: all of it.
 //! 2. `stackexchange/`: each question with score at least
 //!    `--se-min-score`, then its accepted and best-scored answers (up to
-//!    `--se-max-answers`, score at least `--se-min-score`).
+//!    `--se-max-answers`, score at least `--se-min-score`). HTML becomes
+//!    plain text with all entities decoded; the CircuitLab note under
+//!    schematics, image placeholders and "Edit:" markers go.
 //! 3. `wikipedia/`: articles that pass the keyword filter (`wikipedia_topic`,
 //!    up to `--wikipedia-topic-mb`), and an even random slice of the rest
 //!    (`wikipedia_general`, up to `--wikipedia-general-mb`).
@@ -258,7 +260,7 @@ fn normalize(text: &str) -> String {
 
 fn clean(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let text = text.replace(END_OF_TEXT, "");
+    let text = text.replace(END_OF_TEXT, "").replace('\u{a0}', " ");
     let text: String = text
         .chars()
         .filter(|&c| {
@@ -284,6 +286,11 @@ fn clean(text: &str) -> String {
         }
     }
     out.trim().to_owned()
+}
+
+/// Plain text of a Stack Exchange post body.
+fn post_text(html: &str) -> String {
+    strip_post_boilerplate(&html_to_text(html))
 }
 
 /// Visible text of a Stack Exchange post body (HTML): block tags become
@@ -335,50 +342,63 @@ fn html_to_text(html: &str) -> String {
     text.trim().to_owned()
 }
 
+/// `&amp;`, `&ndash;`, `&#937;` and every other HTML entity to its
+/// character.
 fn decode_entities(text: &str) -> String {
-    if !text.contains('&') {
-        return text.to_owned();
+    html_escape::decode_html_entities(text).into_owned()
+}
+
+/// Drops Stack Exchange boilerplate from a post turned into text: the
+/// CircuitLab note under every embedded schematic, image placeholders, and
+/// "Edit:" / "Update:" markers (the text after them stays).
+fn strip_post_boilerplate(text: &str) -> String {
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_lowercase();
+        if lower.starts_with("simulate this circuit")
+            || lower.contains("schematic created using circuitlab")
+            || lower == "enter image description here"
+        {
+            continue;
+        }
+        let rest = strip_edit_marker(trimmed);
+        if rest.len() != trimmed.len() {
+            if !rest.is_empty() {
+                lines.push(rest.to_owned());
+            }
+            continue;
+        }
+        lines.push(line.to_owned());
     }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find('&') {
-        out.push_str(&rest[..start]);
-        rest = &rest[start..];
-        let end = rest.find(';').filter(|&e| e <= 10);
-        let decoded = end.and_then(|end| {
-            let entity = &rest[1..end];
-            let c = match entity {
-                "amp" => Some('&'),
-                "lt" => Some('<'),
-                "gt" => Some('>'),
-                "quot" => Some('"'),
-                "apos" => Some('\''),
-                "nbsp" => Some(' '),
-                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                    u32::from_str_radix(&entity[2..], 16)
-                        .ok()
-                        .and_then(char::from_u32)
-                }
-                _ if entity.starts_with('#') => {
-                    entity[1..].parse().ok().and_then(char::from_u32)
-                }
-                _ => None,
-            };
-            c.map(|c| (c, end))
-        });
-        match decoded {
-            Some((c, end)) => {
-                out.push(c);
-                rest = &rest[end + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
+    let mut text = lines.join("\n");
+    while text.contains("\n\n\n") {
+        text = text.replace("\n\n\n", "\n\n");
+    }
+    text.trim().to_owned()
+}
+
+/// `line` without a leading "Edit:", "EDIT 2:", "Update:" or "Edit -"
+/// marker; unchanged if it has none.
+fn strip_edit_marker(line: &str) -> &str {
+    let lower = line.to_ascii_lowercase();
+    for marker in ["edit", "update"] {
+        let Some(rest) = lower.strip_prefix(marker) else {
+            continue;
+        };
+        // An optional number, then ':' or '-'.
+        let after_number =
+            rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ');
+        if let Some(after) = after_number
+            .strip_prefix(':')
+            .or_else(|| after_number.strip_prefix(" -"))
+            .or_else(|| after_number.strip_prefix('-'))
+        {
+            let cut = line.len() - after.len();
+            return line[cut..].trim_start_matches(['*', ' ']).trim();
         }
     }
-    out.push_str(rest);
-    out
+    line
 }
 
 // ---------------------------------------------------------------------------
@@ -798,7 +818,7 @@ fn stack_exchange_thread(
     let mut text = format!(
         "Question: {}\n\n{}",
         decode_entities(row.str("Title")),
-        html_to_text(row.str("Body"))
+        post_text(row.str("Body"))
     );
     for (_, _, body) in answers.into_iter().take(max_answers) {
         text.push_str("\n\nAnswer:\n\n");
@@ -809,4 +829,21 @@ fn stack_exchange_thread(
         source: "stackexchange".to_owned(),
         text,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stack_exchange_posts_lose_markup_and_boilerplate() {
+        let html = "<p>Use 5&nbsp;V &ndash; not 12&#160;V &plusmn;10&percnt;.</p>\
+            <p><img src=x></p><p>simulate this circuit &ndash; Schematic created using \
+            <a href=y>CircuitLab</a></p><p><strong>Edit:</strong> it works.</p>\
+            <p>EDIT 2:</p><p>Update - fixed.</p><p>Editing is fine.</p>";
+        assert_eq!(
+            post_text(html),
+            "Use 5\u{a0}V \u{2013} not 12\u{a0}V \u{b1}10%.\n\nit works.\n\nfixed.\n\nEditing is fine."
+        );
+    }
 }
