@@ -2,11 +2,11 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::Path;
 
-use ndarray::{Array2, Axis};
-use ndarray_rand::rand::seq::SliceRandom;
+use ndarray::Array2;
 use serde::{Deserialize, Serialize};
 
 use crate::autograd::{Tensor, no_grad};
+use crate::data::{batches, select_rows};
 use crate::{Layer, Loss, NNError, Optimizer};
 
 /// A stack of layers trained end to end.
@@ -78,12 +78,9 @@ impl Sequential {
         }
         self.check_labels(inputs, labels)?;
 
-        let mut indices: Vec<usize> = (0..inputs.nrows()).collect();
-        indices.shuffle(&mut ndarray_rand::rand::rng());
-
-        for batch in indices.chunks(batch_size) {
-            let x_batch = inputs.select(Axis(0), batch);
-            let y_batch = labels.select(Axis(0), batch);
+        for batch in batches(inputs.nrows(), batch_size, true) {
+            let x_batch = select_rows(inputs, &batch);
+            let y_batch = select_rows(labels, &batch);
             self.fit_unchecked(x_batch, &y_batch);
         }
 

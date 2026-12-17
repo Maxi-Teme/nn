@@ -1,8 +1,13 @@
 //! A small neural-network library built on `ndarray`, for learning how
 //! neural networks work from the ground up. See `ROADMAP.md`.
 
+// Links the BLAS implementation that ndarray calls with the `blas` feature.
+#[cfg(feature = "accelerate")]
+extern crate blas_src;
+
 pub mod autograd;
 pub mod conversions;
+pub mod data;
 mod error;
 pub mod functions;
 pub mod helpers;
@@ -10,6 +15,7 @@ mod layer;
 mod loss;
 mod model;
 pub mod optimizer;
+pub mod schedule;
 
 pub use error::NNError;
 pub use layer::{Dense, Dropout, Layer, ReLU, Softmax};

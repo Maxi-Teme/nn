@@ -10,6 +10,16 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 ndarray = { version = "0.17", features = ["serde"] }
 ndarray-rand = "0.16"
 ndarray-stats = "0.7"
+# Only with the `accelerate` feature: routes matrix products to Apple's
+# Accelerate framework (macOS only, nothing to install).
+blas-src = { version = "0.14", features = ["accelerate"], optional = true }
+
+[features]
+# Fast matrix products on macOS via Apple Accelerate:
+#   cargo run --release --features accelerate --example ...
+# Without it, ndarray uses its pure-Rust `matrixmultiply` backend, which
+# works everywhere.
+accelerate = ["ndarray/blas", "dep:blas-src"]
 
 [dev-dependencies]
 mnist_read = "1"
