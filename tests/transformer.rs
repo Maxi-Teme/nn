@@ -4,9 +4,11 @@ use common::{TINY, random};
 use ndarray_rand::rand::SeedableRng;
 use ndarray_rand::rand::rngs::StdRng;
 use nn::autograd::{GRADIENT_TOLERANCE, Tensor, check_gradients, no_grad};
-use nn::language_model::{TransformerLm, TransformerLmConfig, sample_batch};
+use nn::language_model::{
+    TransformerLm, TransformerLmConfig, sample_batch, windows_at,
+};
 use nn::modules::{LayerNorm, MultiHeadAttention, TransformerBlock};
-use nn::text::CharVocab;
+use nn::text::{CharVocab, TokenFile, TokenWriter};
 use nn::{Float, Optimizer};
 
 /// Sum weighted by a fixed random matrix, so every output entry matters.
@@ -240,4 +242,57 @@ fn fused_linear_matches_composed() {
     assert_same(&params, x.linear(&w, &b), x.matmul(&w).add(&b));
     let error = check_gradients(&params, || x.linear(&w, &b).tanh().sum());
     assert!(error < GRADIENT_TOLERANCE, "{error}");
+}
+
+#[test]
+fn windows_at_reads_token_files() {
+    let dir =
+        std::env::temp_dir().join(format!("nn-tokens-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tokens.bin");
+    let mut writer = TokenWriter::create(&path).unwrap();
+    writer.write(&[1, 2, 3]).unwrap();
+    writer.write(&[60_000, 5]).unwrap();
+    assert_eq!(writer.finish().unwrap(), 5);
+
+    let file = TokenFile::open(&path).unwrap();
+    assert_eq!(file.tokens(), [1, 2, 3, 60_000, 5]);
+    let (x, y) = windows_at(file.tokens(), &[0, 2], 2);
+    assert_eq!(x, [vec![1, 2], vec![3, 60_000]]);
+    assert_eq!(y, [vec![2, 3], vec![60_000, 5]]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Resuming training needs Adam's running averages, not only the weights.
+#[test]
+fn adam_state_survives_saving() {
+    let model = tiny_model(5);
+    let params = model.params();
+    let mut optimizer = Optimizer::adam(0.01);
+    let tokens: Vec<usize> = (0..100).map(|i| i % 5).collect();
+    let mut rng = StdRng::seed_from_u64(3);
+    let step = |optimizer: &mut Optimizer, rng: &mut StdRng| {
+        let (x, y) = sample_batch(&tokens, 4, 8, rng);
+        for p in &params {
+            p.zero_grad();
+        }
+        model.loss(&x, &y).backward();
+        optimizer.step(&params);
+    };
+    step(&mut optimizer, &mut rng);
+    let mut restored: Optimizer =
+        serde_json::from_str(&serde_json::to_string(&optimizer).unwrap())
+            .unwrap();
+    let before: Vec<_> = params.iter().map(|p| p.value().clone()).collect();
+    step(&mut optimizer, &mut rng.clone());
+    let after_original: Vec<_> =
+        params.iter().map(|p| p.value().clone()).collect();
+    for (p, value) in params.iter().zip(&before) {
+        *p.value_mut() = value.clone();
+    }
+    step(&mut restored, &mut rng);
+    for (p, expected) in params.iter().zip(&after_original) {
+        let diff = (&*p.value() - expected).mapv(Float::abs);
+        assert!(diff.iter().all(|&d| d < 1e-6), "resumed step differs");
+    }
 }

@@ -107,9 +107,7 @@ impl Default for Optimizer {
 pub struct Sgd {
     pub learning_rate: Float,
     pub momentum: Float,
-    /// One velocity per parameter. Not saved: a loaded model starts with
-    /// fresh optimizer memory.
-    #[serde(skip)]
+    /// One velocity per parameter. Saved, so training can resume exactly.
     velocities: Vec<Array2<Float>>,
 }
 
@@ -167,11 +165,11 @@ pub struct Adam {
     pub epsilon: Float,
     pub weight_decay: Float,
     /// Steps taken so far, for the bias correction.
-    #[serde(skip)]
     t: i32,
-    #[serde(skip)]
+    /// Running means of the gradient and of its square, one array per
+    /// parameter. Saved with the optimizer, so training resumes where it
+    /// stopped instead of starting Adam's averages from zero again.
     m: Vec<Array2<Float>>,
-    #[serde(skip)]
     v: Vec<Array2<Float>>,
 }
 
