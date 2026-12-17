@@ -75,7 +75,7 @@ fn relu_input_gradient_matches_numeric() {
 /// incorrect gradients.
 #[test]
 fn softmax_input_gradient_matches_numeric() {
-    check_input_gradient(Layer::new_sofmax(), random(4, 3, -2.0, 2.0), 3);
+    check_input_gradient(Layer::new_softmax(), random(4, 3, -2.0, 2.0), 3);
 }
 
 // ---------------------------------------------------------------- Dropout

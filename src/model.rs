@@ -44,10 +44,10 @@ impl Sequential {
         self.loss_fn = loss_fn;
     }
 
-    pub fn set_learing_rate(&mut self, learning_rate: f64) {
+    pub fn set_learning_rate(&mut self, learning_rate: f64) {
         for l in self.layers.iter_mut() {
             match l {
-                Layer::Dense(dense) => dense.set_learing_rate(learning_rate),
+                Layer::Dense(dense) => dense.set_learning_rate(learning_rate),
                 Layer::Dropout(_) => {}
                 Layer::ReLU(_) => {}
                 Layer::Softmax(_) => {}
@@ -133,7 +133,7 @@ mod test {
         model.add_layer(Layer::new_dense(2, 4, Some(0.1)));
         model.add_layer(Layer::new_relu());
         model.add_layer(Layer::new_dense(4, 4, Some(0.1)));
-        model.add_layer(Layer::new_sofmax());
+        model.add_layer(Layer::new_softmax());
         model.add_layer(Layer::new_dropout(4, 9, 10));
         model.set_loss_fn(Loss::new_scce());
 
@@ -145,7 +145,7 @@ mod test {
         model.save(&path).unwrap();
 
         let mut loaded_model = Sequential::load(&path).unwrap();
-        loaded_model.set_learing_rate(0.05);
+        loaded_model.set_learning_rate(0.05);
 
         // Saving the loaded model again must round-trip as well.
         loaded_model.save(&path).unwrap();

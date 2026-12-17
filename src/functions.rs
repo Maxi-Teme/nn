@@ -47,7 +47,7 @@ pub fn softmax_grad(
     dinputs
 }
 
-pub fn softmax_and_ccr_grad(
+pub fn softmax_and_cce_grad(
     dvalues: &Array2<f64>,
     targets: &Array2<f64>,
 ) -> Array2<f64> {
@@ -76,17 +76,17 @@ fn clip_probability(p: f64) -> f64 {
     p.clamp(f64::EPSILON, 1.0 - f64::EPSILON)
 }
 
-pub fn ccr_mean(predictions: &Array2<f64>, targets: &Array2<f64>) -> f64 {
-    ccr(predictions, targets).mean().unwrap()
+pub fn cce_mean(predictions: &Array2<f64>, targets: &Array2<f64>) -> f64 {
+    cce(predictions, targets).mean().unwrap()
 }
 
-fn ccr(predictions: &Array2<f64>, targets: &Array2<f64>) -> Array1<f64> {
+fn cce(predictions: &Array2<f64>, targets: &Array2<f64>) -> Array1<f64> {
     -(predictions * targets)
         .sum_axis(Axis(1))
         .mapv(|p| clip_probability(p).ln())
 }
 
-pub fn ccr_grad(dvalues: &Array2<f64>, targets: &Array2<f64>) -> Array2<f64> {
+pub fn cce_grad(dvalues: &Array2<f64>, targets: &Array2<f64>) -> Array2<f64> {
     let dinputs = -targets / dvalues.mapv(clip_probability);
     dinputs / targets.nrows() as f64
 }
@@ -114,7 +114,7 @@ mod test {
     use ndarray::{Array1, Array2};
 
     use super::{
-        accuracy, argmax, ccr_grad, softmax_and_ccr_grad, softmax_grad,
+        accuracy, argmax, cce_grad, softmax_and_cce_grad, softmax_grad,
     };
 
     #[test]
@@ -151,7 +151,7 @@ mod test {
     }
 
     #[test]
-    fn derive_ccr_then_softmax() {
+    fn derive_cce_then_softmax() {
         let softmax_outputs = Array2::<f64>::from_shape_vec(
             (3, 3),
             vec![0.7, 0.1, 0.2, 0.1, 0.5, 0.4, 0.02, 0.9, 0.08],
@@ -164,9 +164,9 @@ mod test {
         )
         .unwrap();
 
-        let dvalues1 = softmax_and_ccr_grad(&softmax_outputs, &class_targets);
+        let dvalues1 = softmax_and_cce_grad(&softmax_outputs, &class_targets);
 
-        let dinputs2 = ccr_grad(&softmax_outputs, &class_targets);
+        let dinputs2 = cce_grad(&softmax_outputs, &class_targets);
         let dvalues2 = softmax_grad(&softmax_outputs, &dinputs2);
 
         println!("{}", dvalues1);

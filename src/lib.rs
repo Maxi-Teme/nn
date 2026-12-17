@@ -11,7 +11,7 @@ mod model;
 pub use error::NNError;
 pub use layer::{Dense, Dropout, Layer, ReLU, Softmax};
 pub use loss::{
-    CategoricalCrossEntorpy, Loss, SoftmaxAndCategoricalCrossEntropy,
+    CategoricalCrossEntropy, Loss, SoftmaxAndCategoricalCrossEntropy,
 };
 pub use model::{Model, Sequential};
 
@@ -56,7 +56,7 @@ mod test {
         model.add_layer(Layer::new_dense(5, 10, None));
         model.add_layer(Layer::new_relu());
         model.add_layer(Layer::new_dense(10, 2, None));
-        model.add_layer(Layer::new_sofmax());
+        model.add_layer(Layer::new_softmax());
 
         model.fit(&x_train, &y_train);
 

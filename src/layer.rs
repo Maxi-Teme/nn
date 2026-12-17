@@ -36,7 +36,7 @@ impl Layer {
         Self::ReLU(ReLU::new())
     }
 
-    pub fn new_sofmax() -> Self {
+    pub fn new_softmax() -> Self {
         Self::Softmax(Softmax::new())
     }
 
@@ -124,7 +124,7 @@ impl Dense {
         }
     }
 
-    pub fn set_learing_rate(&mut self, learning_rate: f64) {
+    pub fn set_learning_rate(&mut self, learning_rate: f64) {
         self.learning_rate = learning_rate;
     }
 }

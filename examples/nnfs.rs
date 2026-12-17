@@ -44,7 +44,7 @@ fn main() {
             println!("acc: {}", model.accuracy(&x, &y));
 
             learning_rate *= 0.9;
-            model.set_learing_rate(learning_rate);
+            model.set_learning_rate(learning_rate);
         }
     }
 }

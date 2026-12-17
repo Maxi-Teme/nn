@@ -52,7 +52,7 @@ fn learns_two_blobs_with_softmax_layer_and_default_loss() {
     model.add_layer(Layer::new_dense(2, 8, Some(0.1)));
     model.add_layer(Layer::new_relu());
     model.add_layer(Layer::new_dense(8, 2, Some(0.1)));
-    model.add_layer(Layer::new_sofmax());
+    model.add_layer(Layer::new_softmax());
 
     train(&mut model, &x, &y);
     assert_eq!(model.accuracy(&x, &y), 1.0);
@@ -64,7 +64,7 @@ fn save_load_preserves_predictions() {
     model.add_layer(Layer::new_dense(3, 4, None));
     model.add_layer(Layer::new_relu());
     model.add_layer(Layer::new_dense(4, 2, None));
-    model.add_layer(Layer::new_sofmax());
+    model.add_layer(Layer::new_softmax());
 
     let path = temp_path("save_load_preserves_predictions");
     model.save(&path).unwrap();
