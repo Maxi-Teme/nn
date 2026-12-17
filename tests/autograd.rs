@@ -259,3 +259,38 @@ fn serialized_tensor_loads_as_parameter() {
     assert!(loaded.requires_grad());
     assert_eq!(*loaded.value(), *p.value());
 }
+
+#[test]
+fn log_sigmoid_gradient_and_stability() {
+    let a = param(3, 4);
+    check(&[a.clone()], || weighted_sum(&a.log_sigmoid()));
+
+    let extreme = Tensor::new(array![[-1000.0, 0.0, 1000.0]]);
+    let y = extreme.log_sigmoid();
+    let y = y.value();
+    assert!((y[(0, 0)] + 1000.0).abs() < 1e-9);
+    assert!((y[(0, 1)] - 0.5_f64.ln()).abs() < 1e-12);
+    assert!(y[(0, 2)].abs() < 1e-12);
+}
+
+#[test]
+fn gather_rows_gradient_adds_repeated_lookups() {
+    let table = param(4, 3);
+    // Row 2 is looked up twice, row 3 never.
+    let indices = [2, 0, 2, 1];
+    check(&[table.clone()], || {
+        weighted_sum(&table.gather_rows(&indices))
+    });
+
+    table.zero_grad();
+    table.gather_rows(&indices).sum().backward();
+    let grad = table.grad().unwrap();
+    assert_eq!(grad.row(2).to_vec(), [2.0, 2.0, 2.0]);
+    assert_eq!(grad.row(3).to_vec(), [0.0, 0.0, 0.0]);
+}
+
+#[test]
+#[should_panic(expected = "out of range")]
+fn gather_rows_checks_indices() {
+    param(2, 2).gather_rows(&[2]);
+}

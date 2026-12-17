@@ -59,12 +59,17 @@ backend for fast matrix products on Apple Silicon
 
 Example: `cargo run --release --example optimizers`.
 
-### 3. Tokenizer and embeddings
+### 3. Tokenizer and embeddings ✅
 
-A byte-level BPE tokenizer trained on any corpus, and word2vec (skip-gram
-with negative sampling) trained on the resulting tokens. This is where you
-see what an embedding is: words used in similar contexts end up as nearby
-vectors ("triangle" near "circle", "theorem" near "proof").
+A byte-level BPE tokenizer trained on any corpus (`src/text/`), and
+word2vec (skip-gram with negative sampling, `src/word2vec.rs`) trained on
+the resulting tokens. This is where you see what an embedding is: tokens
+used in similar contexts end up as nearby vectors. On Poincaré, after
+20 seconds of training, " geometry" lands next to " Euclidean",
+" geometries" and " Lobachevski", and " number" next to " finite",
+" infinite" and " incommensurable".
+
+Example: `cargo run --release --example embeddings [corpus]`.
 
 ### 4. Attention and the transformer block
 

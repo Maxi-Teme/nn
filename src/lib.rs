@@ -14,8 +14,11 @@ pub mod helpers;
 mod layer;
 mod loss;
 mod model;
+pub mod modules;
 pub mod optimizer;
 pub mod schedule;
+pub mod text;
+pub mod word2vec;
 
 pub use error::NNError;
 pub use layer::{Dense, Dropout, Layer, ReLU, Softmax};
