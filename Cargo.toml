@@ -30,5 +30,9 @@ f64 = []
 
 [dev-dependencies]
 mnist_read = "1"
+# Progress bar of the pretrain example.
+indicatif = "0.18"
+# Decodes HTML entities in the build_corpus example.
+html-escape = "0.3"
 # Only for the build_corpus example: reads the downloaded Parquet files.
 parquet = { version = "60", default-features = false, features = ["snap", "zstd", "lz4", "brotli", "flate2-rust_backend", "simdutf8"] }
