@@ -98,6 +98,11 @@ impl Args {
         }
     }
 
+    /// The positional path argument, if given.
+    pub fn corpus_arg(&self) -> Option<PathBuf> {
+        self.corpus.clone()
+    }
+
     /// The corpus path argument, or the default book.
     pub fn corpus(&self) -> PathBuf {
         self.corpus.clone().unwrap_or_else(default_corpus)

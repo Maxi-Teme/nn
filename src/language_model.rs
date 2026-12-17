@@ -198,23 +198,45 @@ fn sample(
 /// split into inputs (the first `seq_len`) and targets (the same window
 /// shifted by one: the token that follows each input).
 ///
+/// `tokens` can be ids in memory (`&[usize]`) or a memory-mapped
+/// [`TokenFile`](crate::text::TokenFile) (`&[u16]`).
+///
 /// # Panics
 ///
 /// Panics if `tokens` is not longer than `seq_len`.
-pub fn sample_batch(
-    tokens: &[usize],
+pub fn sample_batch<T: Copy + Into<usize>>(
+    tokens: &[T],
     batch_size: usize,
     seq_len: usize,
     rng: &mut impl Rng,
 ) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
     assert!(tokens.len() > seq_len, "corpus shorter than one sequence");
-    (0..batch_size)
-        .map(|_| {
-            let start = rng.random_range(0..tokens.len() - seq_len);
-            (
-                tokens[start..start + seq_len].to_vec(),
-                tokens[start + 1..start + seq_len + 1].to_vec(),
-            )
+    let starts: Vec<usize> = (0..batch_size)
+        .map(|_| rng.random_range(0..tokens.len() - seq_len))
+        .collect();
+    windows_at(tokens, &starts, seq_len)
+}
+
+/// Inputs and targets of the windows of `seq_len + 1` tokens starting at
+/// `starts`, as in [`sample_batch`]. Fixed starts give the same batch every
+/// time, which makes validation losses comparable between runs.
+///
+/// # Panics
+///
+/// Panics if a window runs past the end of `tokens`.
+pub fn windows_at<T: Copy + Into<usize>>(
+    tokens: &[T],
+    starts: &[usize],
+    seq_len: usize,
+) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    starts
+        .iter()
+        .map(|&start| {
+            let window: Vec<usize> = tokens[start..start + seq_len + 1]
+                .iter()
+                .map(|&t| t.into())
+                .collect();
+            (window[..seq_len].to_vec(), window[1..].to_vec())
         })
         .unzip()
 }

@@ -12,6 +12,8 @@ ndarray-rand = "0.16"
 ndarray-stats = "0.7"
 # Runs independent pieces of work (attention heads, rows) on all cores.
 rayon = "1"
+# Maps large token files into memory instead of reading them into RAM.
+memmap2 = "0.9"
 # Only with the `accelerate` feature: routes matrix products to Apple's
 # Accelerate framework (macOS only, nothing to install).
 blas-src = { version = "0.14", features = ["accelerate"], optional = true }
