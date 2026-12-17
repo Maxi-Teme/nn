@@ -94,12 +94,20 @@ passages that answer it, with the book they come from.
 
 Example: `cargo run --release --example retrieval [corpus]`.
 
-### 6. Reader
+### 6. Reader ✅
 
 Point at the answer inside the retrieved passages instead of only
-returning them. Without labelled question and answer pairs, this is
-trained on self-made examples: mask a phrase in a sentence and learn to
-find it in the passage ("cloze" questions).
+returning them (`src/reader/`). Question and passage go through a
+bidirectional transformer encoder as one sequence; two linear heads score
+every passage token as the start and the end of the answer, trained with
+cross-entropy over positions. Without labelled question and answer pairs,
+it learns from recurring spans (Splinter): a phrase that occurs in two
+neighbouring passages is replaced by `[MASK]` in one, which becomes the
+question, and must be found in the other. The example chains it with step
+5: question, candidate passages, best answer span, and its source.
+
+Example: `cargo run --release --example reader` (after the retrieval
+example).
 
 ### Generative branch: a small GPT
 

@@ -68,13 +68,20 @@ impl TextEncoder {
             .sum()
     }
 
-    /// One unit-length row per sequence: `sequences.len() x dim`.
-    /// Sequences may differ in length; each is cut to `max_len` tokens.
+    /// One vector per token: the sequences' tokens as stacked rows,
+    /// `(sum of lengths) x dim`, each sequence cut to `max_len` tokens.
+    /// Returns the rows and the length of every sequence.
+    ///
+    /// This is the encoder without pooling; the reader (step 6) scores
+    /// every token from these.
     ///
     /// # Panics
     ///
     /// Panics if a sequence is empty.
-    pub fn forward(&self, sequences: &[Vec<usize>]) -> Tensor {
+    pub fn token_states(
+        &self,
+        sequences: &[Vec<usize>],
+    ) -> (Tensor, Vec<usize>) {
         let max_len = self.config.max_len;
         let lengths: Vec<usize> =
             sequences.iter().map(|s| s.len().min(max_len)).collect();
@@ -97,7 +104,17 @@ impl TextEncoder {
         for block in &self.blocks {
             x = block.forward(&x, &lengths, false);
         }
-        let x = self.final_norm.forward(&x);
+        (self.final_norm.forward(&x), lengths)
+    }
+
+    /// One unit-length row per sequence: `sequences.len() x dim`.
+    /// Sequences may differ in length; each is cut to `max_len` tokens.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a sequence is empty.
+    pub fn forward(&self, sequences: &[Vec<usize>]) -> Tensor {
+        let (x, lengths) = self.token_states(sequences);
 
         // Mean pooling: average the rows of every sequence.
         let mut pooled = Vec::with_capacity(lengths.len());
@@ -134,7 +151,7 @@ impl TextEncoder {
 }
 
 /// Consecutive row ranges for the given lengths.
-fn ranges(lengths: &[usize]) -> Vec<Range<usize>> {
+pub(crate) fn ranges(lengths: &[usize]) -> Vec<Range<usize>> {
     let mut start = 0;
     lengths
         .iter()

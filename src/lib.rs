@@ -17,6 +17,7 @@ mod loss;
 mod model;
 pub mod modules;
 pub mod optimizer;
+pub mod reader;
 pub mod retrieval;
 pub mod schedule;
 pub mod text;
