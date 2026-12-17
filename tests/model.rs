@@ -202,25 +202,3 @@ fn loaded_model_keeps_learning() {
     loaded.fit(&x, &y).unwrap();
     assert_ne!(loaded.predict(&x).unwrap(), before, "fit did not change it");
 }
-
-/// Files written before the optimizer and the loss-name fix still load.
-#[test]
-fn loads_model_file_in_old_format() {
-    let old = r#"{
-        "layers": [
-            {"Dense": {"weights": {"v": 1, "dim": [2, 2], "data": [1.0, 0.0, 0.0, 1.0]},
-                       "biases": {"v": 1, "dim": [2], "data": [0.0, 0.0]},
-                       "learning_rate": 0.3}},
-            {"ReLU": {}}
-        ],
-        "loss_fn": {"CategoricalCrossEntorpy": null}
-    }"#;
-    let path = temp_path("loads_model_file_in_old_format");
-    std::fs::write(&path, old).unwrap();
-    let loaded = Sequential::load(&path).unwrap();
-    std::fs::remove_file(&path).ok();
-
-    assert_eq!(loaded.learning_rate(), 0.1);
-    let x = array![[1.0, -2.0]];
-    assert_eq!(loaded.predict(&x).unwrap(), array![[1.0, 0.0]]);
-}

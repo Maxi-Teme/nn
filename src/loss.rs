@@ -8,9 +8,6 @@ use crate::functions::{
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub enum Loss {
-    /// The alias keeps model files saved under the old misspelled name
-    /// loadable.
-    #[serde(alias = "CategoricalCrossEntorpy")]
     CategoricalCrossEntropy(CategoricalCrossEntropy),
     SoftmaxAndCategoricalCrossEntropy(SoftmaxAndCategoricalCrossEntropy),
 }
