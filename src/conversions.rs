@@ -1,26 +1,48 @@
 use ndarray::{Array1, Array2, Axis};
 
-pub fn one_hot_encode(ys: Array1<f64>) -> Array2<f64> {
-    let max = ys.fold(0.0, |acc, y| y.max(acc)) as usize;
-    let mut one_hot_encoded = Array2::<f64>::zeros((ys.len(), max + 1));
+use crate::NNError;
 
-    for (idx, y) in ys.into_iter().enumerate() {
-        if let Some(row) = one_hot_encoded.get_mut((idx, y as usize)) {
-            *row = 1.0;
-        } else {
-            println!(
-                "Could not find index ({}, {}) in shape {:?}",
-                idx,
-                y,
-                one_hot_encoded.shape()
-            );
-        }
+/// One-hot encodes class labels `0, 1, 2, ...`.
+///
+/// The number of classes is the largest label plus one, so a split that
+/// happens to miss the top class gets a narrower encoding.
+///
+/// # Errors
+///
+/// [`NNError::InvalidLabel`] if a label is negative, fractional or not
+/// finite.
+pub fn one_hot_encode(ys: Array1<f64>) -> Result<Array2<f64>, NNError> {
+    if let Some((index, &value)) = ys
+        .iter()
+        .enumerate()
+        .find(|(_, y)| !y.is_finite() || **y < 0.0 || y.fract() != 0.0)
+    {
+        return Err(NNError::InvalidLabel { index, value });
     }
 
-    one_hot_encoded
+    let n_classes = ys.fold(0.0, |acc, &y| y.max(acc)) as usize + 1;
+    let mut one_hot_encoded = Array2::<f64>::zeros((ys.len(), n_classes));
+
+    for (idx, y) in ys.into_iter().enumerate() {
+        one_hot_encoded[(idx, y as usize)] = 1.0;
+    }
+
+    Ok(one_hot_encoded)
 }
 
-pub fn one_hot_decode(ys: &Array2<f64>) -> Array1<f64> {
-    ys.map_axis(Axis(1), |a| a.iter().position(|i| *i != 0.0).unwrap())
-        .map(|a| *a as f64)
+/// Returns the index of the first non-zero entry of every row.
+///
+/// # Errors
+///
+/// [`NNError::EmptyOneHotRow`] if a row is all zeros.
+pub fn one_hot_decode(ys: &Array2<f64>) -> Result<Array1<usize>, NNError> {
+    ys.axis_iter(Axis(0))
+        .enumerate()
+        .map(|(index, row)| {
+            row.iter()
+                .position(|v| *v != 0.0)
+                .ok_or(NNError::EmptyOneHotRow { index })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Array1::from)
 }

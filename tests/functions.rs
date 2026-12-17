@@ -2,10 +2,9 @@ mod common;
 
 use common::{assert_close, numeric_grad, random};
 use ndarray::{Array2, Axis, array};
-use nn::clamp64;
 use nn::functions::{
-    accuracy, argmax, ccr_grad, ccr_mean, relu, relu_grad, softmax,
-    softmax_and_ccr_grad,
+    accuracy, argmax, cce_grad, cce_mean, clamp64, relu, relu_grad, softmax,
+    softmax_and_cce_grad,
 };
 
 // ---------------------------------------------------------------- relu
@@ -55,9 +54,8 @@ fn softmax_handles_large_positive_logits() {
     assert!(s.iter().all(|p| p.is_finite()), "{s}");
 }
 
-/// BUG: `softmax` starts its row-max fold at `f64::EPSILON` instead of
-/// `f64::NEG_INFINITY`, so for all-negative rows nothing is subtracted.
-/// `exp(-1000)` underflows to 0 and the row becomes 0/0 = NaN.
+/// Regression: the row max must start at `-inf`, or all-negative rows are not
+/// shifted and `exp(-1000)` underflows to 0/0 = NaN.
 #[test]
 fn softmax_handles_large_negative_logits() {
     let s = softmax(&array![[-1000.0, -1001.0]]);
@@ -68,22 +66,22 @@ fn softmax_handles_large_negative_logits() {
 // ---------------------------------------------------------------- loss
 
 #[test]
-fn ccr_mean_known_value() {
+fn cce_mean_known_value() {
     let pred = array![[0.7, 0.1, 0.2], [0.1, 0.5, 0.4], [0.02, 0.9, 0.08]];
     let targets = array![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
     let expected = -(0.7_f64.ln() + 0.5_f64.ln() + 0.9_f64.ln()) / 3.0;
-    assert!((ccr_mean(&pred, &targets) - expected).abs() < 1e-12);
+    assert!((cce_mean(&pred, &targets) - expected).abs() < 1e-12);
 }
 
 #[test]
-fn ccr_mean_is_finite_for_zero_probability() {
+fn cce_mean_is_finite_for_zero_probability() {
     let pred = array![[0.0, 1.0]];
     let targets = array![[1.0, 0.0]];
-    assert!(ccr_mean(&pred, &targets).is_finite());
+    assert!(cce_mean(&pred, &targets).is_finite());
 }
 
 #[test]
-fn ccr_grad_matches_numeric_gradient() {
+fn cce_grad_matches_numeric_gradient() {
     let pred = softmax(&random(4, 3, -1.0, 1.0));
     let targets = array![
         [1.0, 0.0, 0.0],
@@ -91,24 +89,22 @@ fn ccr_grad_matches_numeric_gradient() {
         [0.0, 0.0, 1.0],
         [0.0, 1.0, 0.0]
     ];
-    let numeric = numeric_grad(&pred, |p| ccr_mean(p, &targets));
-    assert_close(&ccr_grad(&pred, &targets), &numeric, 1e-6);
+    let numeric = numeric_grad(&pred, |p| cce_mean(p, &targets));
+    assert_close(&cce_grad(&pred, &targets), &numeric, 1e-6);
 }
 
-/// BUG (robustness): `ccr_grad` computes `-targets / predictions` without
-/// clipping, so a probability that underflowed to exactly 0 yields
-/// `-0.0 / 0.0 = NaN`, which then poisons every weight during backprop.
-/// `ccr_mean` already clips; the gradient should be consistent with it.
+/// Regression: `cce_grad` clips probabilities like `cce_mean` does, so a
+/// probability that underflowed to 0 does not produce NaN.
 #[test]
-fn ccr_grad_is_finite_for_zero_probability() {
+fn cce_grad_is_finite_for_zero_probability() {
     let pred = array![[0.0, 1.0], [1.0, 0.0]];
     let targets = array![[0.0, 1.0], [1.0, 0.0]];
-    let grad = ccr_grad(&pred, &targets);
+    let grad = cce_grad(&pred, &targets);
     assert!(grad.iter().all(|g| g.is_finite()), "{grad}");
 }
 
 #[test]
-fn softmax_and_ccr_grad_matches_numeric_gradient_wrt_logits() {
+fn softmax_and_cce_grad_matches_numeric_gradient_wrt_logits() {
     let logits = random(4, 3, -2.0, 2.0);
     let targets = array![
         [1.0, 0.0, 0.0],
@@ -116,9 +112,9 @@ fn softmax_and_ccr_grad_matches_numeric_gradient_wrt_logits() {
         [0.0, 0.0, 1.0],
         [0.0, 1.0, 0.0]
     ];
-    let numeric = numeric_grad(&logits, |z| ccr_mean(&softmax(z), &targets));
-    // NOTE: takes softmax *outputs*, not logits (despite the name `dvalues`).
-    let analytic = softmax_and_ccr_grad(&softmax(&logits), &targets);
+    let numeric = numeric_grad(&logits, |z| cce_mean(&softmax(z), &targets));
+    // Takes softmax outputs, not logits.
+    let analytic = softmax_and_cce_grad(&softmax(&logits), &targets);
     assert_close(&analytic, &numeric, 1e-6);
 }
 
@@ -146,8 +142,7 @@ fn clamp64_replaces_nan_with_zero() {
     assert_eq!(x, array![[0.0, 1.0]]);
 }
 
-/// BUG: `clamp64` maps *every* infinity to `f64::MAX`, flipping the sign of
-/// `-inf`.
+/// Regression: `-inf` used to be mapped to `f64::MAX`.
 #[test]
 fn clamp64_preserves_sign_of_infinity() {
     let mut x: Array2<f64> = array![[f64::INFINITY, f64::NEG_INFINITY]];

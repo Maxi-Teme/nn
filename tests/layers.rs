@@ -2,7 +2,7 @@ mod common;
 
 use common::{assert_close, numeric_grad, random};
 use ndarray::Array2;
-use nn::Layer;
+use nn::{Layer, Optimizer};
 
 /// Checks `layer.backward` against finite differences of
 /// `f(x) = sum(layer.predict(x) * upstream)`, whose gradient is exactly what
@@ -23,34 +23,31 @@ fn check_input_gradient(mut layer: Layer, x: Array2<f64>, out_cols: usize) {
 
 #[test]
 fn dense_output_shape() {
-    let layer = Layer::new_dense(3, 5, None);
+    let layer = Layer::new_dense(3, 5);
     assert_eq!(layer.predict(random(7, 3, -1.0, 1.0)).shape(), &[7, 5]);
 }
 
 #[test]
 fn dense_forward_equals_predict() {
-    let mut layer = Layer::new_dense(3, 4, None);
+    let mut layer = Layer::new_dense(3, 4);
     let x = random(5, 3, -1.0, 1.0);
     assert_eq!(layer.forward(x.clone()), layer.predict(x));
 }
 
 #[test]
 fn dense_input_gradient_matches_numeric() {
-    check_input_gradient(
-        Layer::new_dense(3, 4, Some(0.1)),
-        random(5, 3, -1.0, 1.0),
-        4,
-    );
+    check_input_gradient(Layer::new_dense(3, 4), random(5, 3, -1.0, 1.0), 4);
 }
 
 #[test]
-fn dense_backward_takes_a_descent_step() {
+fn sgd_step_after_dense_backward_descends() {
     // With upstream gradient = output, the loss 0.5*|y|^2 must go down.
-    let mut layer = Layer::new_dense(3, 2, Some(0.01));
+    let mut layers = [Layer::new_dense(3, 2)];
     let x = random(6, 3, -1.0, 1.0);
-    let before = layer.forward(x.clone());
-    layer.backward(&before);
-    let after = layer.predict(x);
+    let before = layers[0].forward(x.clone());
+    layers[0].backward(&before);
+    Optimizer::sgd(0.01).step(&mut layers);
+    let after = layers[0].predict(x);
     assert!(after.mapv(|v| v * v).sum() < before.mapv(|v| v * v).sum());
 }
 
@@ -68,20 +65,16 @@ fn relu_input_gradient_matches_numeric() {
 
 // ---------------------------------------------------------------- Softmax
 
-/// BUG: `Softmax::forward` stores its *inputs* (logits), but `softmax_grad`
-/// expects the softmax *outputs* to build the Jacobian `diag(s) - s sᵀ`.
-/// The resulting gradient is wrong, so `Sequential::new()`'s default
-/// configuration (Softmax layer + categorical cross-entropy) trains with
-/// incorrect gradients.
+/// Regression: `Softmax` must build the Jacobian `diag(s) - s sᵀ` from its
+/// outputs, not its inputs.
 #[test]
 fn softmax_input_gradient_matches_numeric() {
-    check_input_gradient(Layer::new_sofmax(), random(4, 3, -2.0, 2.0), 3);
+    check_input_gradient(Layer::new_softmax(), random(4, 3, -2.0, 2.0), 3);
 }
 
 // ---------------------------------------------------------------- Dropout
 
-/// BUG: `Dropout::forward` calls `self.update_mask()` but discards the
-/// returned array, so `self.mask` stays all ones and nothing is ever dropped.
+/// Regression: the mask used to be discarded, so nothing was ever dropped.
 #[test]
 fn dropout_forward_drops_some_units() {
     let mut layer = Layer::new_dropout(1000, 1, 2);
@@ -91,8 +84,7 @@ fn dropout_forward_drops_some_units() {
 }
 
 /// Inverted dropout keeps the expected activation unchanged by scaling the
-/// survivors by `1 / (1 - p)`. Currently survivors are not scaled, so once the
-/// mask bug is fixed the expected output would shrink by `(1 - p)`.
+/// survivors by `1 / (1 - p)`.
 #[test]
 fn dropout_forward_preserves_expected_value() {
     let mut layer = Layer::new_dropout(10_000, 1, 2);

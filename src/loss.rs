@@ -3,18 +3,24 @@ use serde::{Deserialize, Serialize};
 use ndarray::Array2;
 
 use crate::functions::{
-    accuracy, ccr_grad, ccr_mean, softmax, softmax_and_ccr_grad,
+    accuracy, cce_grad, cce_mean, softmax, softmax_and_cce_grad,
 };
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub enum Loss {
-    CategoricalCrossEntorpy(CategoricalCrossEntorpy),
+    CategoricalCrossEntropy(CategoricalCrossEntropy),
     SoftmaxAndCategoricalCrossEntropy(SoftmaxAndCategoricalCrossEntropy),
+}
+
+impl Default for Loss {
+    fn default() -> Self {
+        Self::new_cce()
+    }
 }
 
 impl Loss {
     pub fn new_cce() -> Self {
-        Self::CategoricalCrossEntorpy(CategoricalCrossEntorpy)
+        Self::CategoricalCrossEntropy(CategoricalCrossEntropy)
     }
 
     pub fn new_scce() -> Self {
@@ -25,30 +31,30 @@ impl Loss {
 
     pub fn mean_loss(
         &self,
-        predicions: &Array2<f64>,
+        predictions: &Array2<f64>,
         targets: &Array2<f64>,
     ) -> f64 {
         match self {
-            Self::CategoricalCrossEntorpy(ccr) => {
-                ccr.mean_loss(predicions, targets)
+            Self::CategoricalCrossEntropy(cce) => {
+                cce.mean_loss(predictions, targets)
             }
-            Self::SoftmaxAndCategoricalCrossEntropy(sccr) => {
-                sccr.mean_loss(predicions, targets)
+            Self::SoftmaxAndCategoricalCrossEntropy(scce) => {
+                scce.mean_loss(predictions, targets)
             }
         }
     }
 
     pub fn accuracy(
         &self,
-        predicions: &Array2<f64>,
+        predictions: &Array2<f64>,
         targets: &Array2<f64>,
     ) -> f64 {
         match self {
-            Self::CategoricalCrossEntorpy(ccr) => {
-                ccr.accuracy(predicions, targets)
+            Self::CategoricalCrossEntropy(cce) => {
+                cce.accuracy(predictions, targets)
             }
-            Self::SoftmaxAndCategoricalCrossEntropy(sccr) => {
-                sccr.accuracy(predicions, targets)
+            Self::SoftmaxAndCategoricalCrossEntropy(scce) => {
+                scce.accuracy(predictions, targets)
             }
         }
     }
@@ -59,21 +65,25 @@ impl Loss {
         targets: &Array2<f64>,
     ) -> Array2<f64> {
         match self {
-            Self::CategoricalCrossEntorpy(ccr) => {
-                ccr.backward(dvalues, targets)
+            Self::CategoricalCrossEntropy(cce) => {
+                cce.backward(dvalues, targets)
             }
-            Self::SoftmaxAndCategoricalCrossEntropy(sccr) => {
-                sccr.backward(dvalues, targets)
+            Self::SoftmaxAndCategoricalCrossEntropy(scce) => {
+                scce.backward(dvalues, targets)
             }
         }
     }
 }
 
 trait LossFn {
-    fn mean_loss(&self, predicions: &Array2<f64>, targets: &Array2<f64>)
-    -> f64;
+    fn mean_loss(
+        &self,
+        predictions: &Array2<f64>,
+        targets: &Array2<f64>,
+    ) -> f64;
 
-    fn accuracy(&self, predicions: &Array2<f64>, targets: &Array2<f64>) -> f64;
+    fn accuracy(&self, predictions: &Array2<f64>, targets: &Array2<f64>)
+    -> f64;
 
     fn backward(
         &self,
@@ -84,19 +94,23 @@ trait LossFn {
 
 /// Categorical cross entropy loss layer
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct CategoricalCrossEntorpy;
+pub struct CategoricalCrossEntropy;
 
-impl LossFn for CategoricalCrossEntorpy {
+impl LossFn for CategoricalCrossEntropy {
     fn mean_loss(
         &self,
         predictions: &Array2<f64>,
         targets: &Array2<f64>,
     ) -> f64 {
-        ccr_mean(predictions, targets)
+        cce_mean(predictions, targets)
     }
 
-    fn accuracy(&self, predicions: &Array2<f64>, targets: &Array2<f64>) -> f64 {
-        accuracy(predicions, targets)
+    fn accuracy(
+        &self,
+        predictions: &Array2<f64>,
+        targets: &Array2<f64>,
+    ) -> f64 {
+        accuracy(predictions, targets)
     }
 
     fn backward(
@@ -104,7 +118,7 @@ impl LossFn for CategoricalCrossEntorpy {
         dvalues: &Array2<f64>,
         targets: &Array2<f64>,
     ) -> Array2<f64> {
-        ccr_grad(dvalues, targets)
+        cce_grad(dvalues, targets)
     }
 }
 
@@ -118,7 +132,7 @@ impl LossFn for SoftmaxAndCategoricalCrossEntropy {
         predictions: &Array2<f64>,
         targets: &Array2<f64>,
     ) -> f64 {
-        ccr_mean(&softmax(predictions), targets)
+        cce_mean(&softmax(predictions), targets)
     }
 
     fn accuracy(
@@ -131,9 +145,9 @@ impl LossFn for SoftmaxAndCategoricalCrossEntropy {
 
     fn backward(
         &self,
-        loast_output: &Array2<f64>,
+        last_output: &Array2<f64>,
         targets: &Array2<f64>,
     ) -> Array2<f64> {
-        softmax_and_ccr_grad(&softmax(loast_output), targets)
+        softmax_and_cce_grad(&softmax(last_output), targets)
     }
 }

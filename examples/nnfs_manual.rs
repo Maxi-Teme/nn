@@ -3,7 +3,7 @@ use ndarray_rand::RandomExt;
 use ndarray_rand::rand_distr::Uniform;
 use nn::conversions::one_hot_encode;
 use nn::functions::{
-    accuracy, ccr_mean, relu, relu_grad, softmax, softmax_and_ccr_grad,
+    accuracy, cce_mean, relu, relu_grad, softmax, softmax_and_cce_grad,
 };
 use nn::helpers;
 
@@ -34,7 +34,7 @@ fn main() {
     let mut biases_out = Array2::<f64>::zeros((1, n_outputs));
 
     let (x, y) = helpers::spiral_data(100, 3);
-    let y = one_hot_encode(y);
+    let y = one_hot_encode(y).expect("spiral labels are class indices");
 
     for e in 1..n_epochs + 1 {
         let z_1 = x.dot(&weights_1) + &biases_1;
@@ -47,7 +47,7 @@ fn main() {
         // let z_out = a_1.dot(&weights_out) + &biases_out;
         let a_out = softmax(&z_out);
 
-        let loss = ccr_mean(&a_out, &y);
+        let loss = cce_mean(&a_out, &y);
         let accuracy = accuracy(&a_out, &y);
 
         if e % 200 == 0 {
@@ -57,7 +57,7 @@ fn main() {
         }
 
         // expects the softmax outputs, not the logits
-        let grad_out = softmax_and_ccr_grad(&a_out, &y);
+        let grad_out = softmax_and_cce_grad(&a_out, &y);
 
         let d_weights_out = a_2.t().dot(&grad_out);
         // let d_weights_out = a_1.t().dot(&grad_out);

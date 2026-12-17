@@ -1,7 +1,5 @@
-use ndarray::{Array1, Array2, Axis, Zip};
+use ndarray::{Array, Array1, Array2, Axis, Dimension, Zip};
 use ndarray_stats::QuantileExt;
-
-use crate::conversions::one_hot_decode;
 
 pub fn relu(inputs: &Array2<f64>) -> Array2<f64> {
     inputs.map(|i| i.max(0.0))
@@ -47,26 +45,16 @@ pub fn softmax_grad(
     dinputs
 }
 
-pub fn softmax_and_ccr_grad(
-    dvalues: &Array2<f64>,
+/// Gradient of `cce_mean(softmax(z), targets)` with respect to the logits
+/// `z`, given the softmax outputs `softmax_outputs = softmax(z)`.
+pub fn softmax_and_cce_grad(
+    softmax_outputs: &Array2<f64>,
     targets: &Array2<f64>,
 ) -> Array2<f64> {
-    let mut dinputs = dvalues.clone();
-
-    let samples = dvalues.nrows();
-
-    let y_true = one_hot_decode(targets);
-
-    Zip::from(dinputs.axis_iter_mut(Axis(0)))
-        .and(&y_true)
-        .for_each(|mut drow, y| {
-            let update = drow.get_mut(*y as usize).unwrap();
-            *update -= 1.0;
-        });
-
-    dinputs / samples as f64
+    (softmax_outputs - targets) / softmax_outputs.nrows() as f64
 }
 
+//
 // cost functions
 //
 
@@ -76,17 +64,17 @@ fn clip_probability(p: f64) -> f64 {
     p.clamp(f64::EPSILON, 1.0 - f64::EPSILON)
 }
 
-pub fn ccr_mean(predictions: &Array2<f64>, targets: &Array2<f64>) -> f64 {
-    ccr(predictions, targets).mean().unwrap()
+pub fn cce_mean(predictions: &Array2<f64>, targets: &Array2<f64>) -> f64 {
+    cce(predictions, targets).mean().unwrap()
 }
 
-fn ccr(predictions: &Array2<f64>, targets: &Array2<f64>) -> Array1<f64> {
+fn cce(predictions: &Array2<f64>, targets: &Array2<f64>) -> Array1<f64> {
     -(predictions * targets)
         .sum_axis(Axis(1))
         .mapv(|p| clip_probability(p).ln())
 }
 
-pub fn ccr_grad(dvalues: &Array2<f64>, targets: &Array2<f64>) -> Array2<f64> {
+pub fn cce_grad(dvalues: &Array2<f64>, targets: &Array2<f64>) -> Array2<f64> {
     let dinputs = -targets / dvalues.mapv(clip_probability);
     dinputs / targets.nrows() as f64
 }
@@ -94,19 +82,30 @@ pub fn ccr_grad(dvalues: &Array2<f64>, targets: &Array2<f64>) -> Array2<f64> {
 // accuracy
 //
 
+/// Fraction of rows whose largest prediction is at the same index as the
+/// largest target (the hot entry of a one-hot row).
 pub fn accuracy(predictions: &Array2<f64>, targets: &Array2<f64>) -> f64 {
-    let predicted_class_indices = argmax(predictions).map(|i| *i as f64);
-    let target_class_indices = one_hot_decode(targets);
+    let correct = Zip::from(&argmax(predictions))
+        .and(&argmax(targets))
+        .fold(0usize, |acc, p, t| acc + usize::from(p == t));
 
-    let correct: f64 = Zip::from(&predicted_class_indices)
-        .and(&target_class_indices)
-        .fold(0.0, |acc, p, t| if p == t { acc + 1.0 } else { acc });
-
-    correct / targets.nrows() as f64
+    correct as f64 / targets.nrows() as f64
 }
 
 pub fn argmax(predictions: &Array2<f64>) -> Array1<usize> {
     predictions.map_axis(Axis(1), |a| a.argmax_skipnan().unwrap())
+}
+
+/// Replaces NaN with 0 and infinities with the largest finite value of the
+/// same sign.
+pub fn clamp64<D: Dimension>(arr: &mut Array<f64, D>) {
+    arr.mapv_inplace(|v| {
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(f64::MIN, f64::MAX)
+        }
+    });
 }
 
 #[cfg(test)]
@@ -114,7 +113,7 @@ mod test {
     use ndarray::{Array1, Array2};
 
     use super::{
-        accuracy, argmax, ccr_grad, softmax_and_ccr_grad, softmax_grad,
+        accuracy, argmax, cce_grad, softmax_and_cce_grad, softmax_grad,
     };
 
     #[test]
@@ -151,7 +150,7 @@ mod test {
     }
 
     #[test]
-    fn derive_ccr_then_softmax() {
+    fn derive_cce_then_softmax() {
         let softmax_outputs = Array2::<f64>::from_shape_vec(
             (3, 3),
             vec![0.7, 0.1, 0.2, 0.1, 0.5, 0.4, 0.02, 0.9, 0.08],
@@ -164,9 +163,9 @@ mod test {
         )
         .unwrap();
 
-        let dvalues1 = softmax_and_ccr_grad(&softmax_outputs, &class_targets);
+        let dvalues1 = softmax_and_cce_grad(&softmax_outputs, &class_targets);
 
-        let dinputs2 = ccr_grad(&softmax_outputs, &class_targets);
+        let dinputs2 = cce_grad(&softmax_outputs, &class_targets);
         let dvalues2 = softmax_grad(&softmax_outputs, &dinputs2);
 
         println!("{}", dvalues1);
