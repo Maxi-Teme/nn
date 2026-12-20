@@ -1,0 +1,324 @@
+//! Candles of many coins on one shared clock.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use ndarray::Array2;
+
+/// One hour in milliseconds.
+pub const HOUR_MS: i64 = 3_600_000;
+
+/// Price and volume history of several coins as `bars x coins` tables.
+///
+/// Bar `t` covers the time from `start_ms + t * step_ms` up to (not
+/// including) the start of bar `t + 1`. A coin that did not trade yet, or
+/// has a gap, holds `NaN` in every table for that bar.
+///
+/// Prices are `f64`: returns are differences of nearly equal prices, and a
+/// small edge is measured in hundredths of a percent, so `f32` rounding
+/// would be visible.
+#[derive(Debug, Clone)]
+pub struct Panel {
+    /// Coin names, one per column.
+    pub symbols: Vec<String>,
+    /// Opening time of bar 0, in milliseconds since 1970 (UTC).
+    pub start_ms: i64,
+    /// Length of one bar in milliseconds.
+    pub step_ms: i64,
+    pub open: Array2<f64>,
+    pub high: Array2<f64>,
+    pub low: Array2<f64>,
+    /// Last traded price of the bar.
+    pub close: Array2<f64>,
+    /// Traded value in quote currency (USDT).
+    pub quote_volume: Array2<f64>,
+    /// The part of `quote_volume` where the buyer crossed the spread
+    /// ("taker buys"). More than half means buyers were the impatient
+    /// side.
+    pub taker_buy_quote: Array2<f64>,
+    /// Funding paid by longs to shorts during the bar, as a fraction of
+    /// the position (negative: shorts pay longs). Zero where no payment
+    /// fell into the bar. A payment at the exact end of a bar belongs to
+    /// that bar: whoever held the position through the bar pays it.
+    pub funding: Array2<f64>,
+    /// The latest funding rate known at the close of the bar, `NaN` before
+    /// the first payment. Unlike `funding` this stays set between
+    /// payments, so it can be used as a feature.
+    pub last_funding: Array2<f64>,
+}
+
+/// The rows of one coin's candle file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Candles {
+    pub open_time_ms: Vec<i64>,
+    pub open: Vec<f64>,
+    pub high: Vec<f64>,
+    pub low: Vec<f64>,
+    pub close: Vec<f64>,
+    pub quote_volume: Vec<f64>,
+    pub taker_buy_quote: Vec<f64>,
+}
+
+/// Everything known about one coin: its name, candles and funding
+/// payments as `(time in ms, rate)`.
+#[derive(Debug, Clone, Default)]
+pub struct CoinHistory {
+    pub symbol: String,
+    pub candles: Candles,
+    pub funding: Vec<(i64, f64)>,
+}
+
+fn invalid(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// Parses a candle CSV as written by `scripts/download_market_data.py`:
+/// `open_time_ms, open, high, low, close, volume, quote_volume, trades,
+/// taker_buy_quote_volume`, with or without a header line.
+pub fn parse_candles(text: &str) -> io::Result<Candles> {
+    let mut candles = Candles::default();
+    for (number, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').collect();
+        let Ok(time) = fields[0].parse::<i64>() else {
+            if number == 0 {
+                continue; // header
+            }
+            return Err(invalid(format!("line {}: bad time", number + 1)));
+        };
+        if fields.len() < 9 {
+            return Err(invalid(format!(
+                "line {}: expected 9 columns, got {}",
+                number + 1,
+                fields.len()
+            )));
+        }
+        let number_at = |i: usize| {
+            fields[i].parse::<f64>().map_err(|_| {
+                invalid(format!(
+                    "line {}: bad number {:?}",
+                    number + 1,
+                    fields[i]
+                ))
+            })
+        };
+        candles.open_time_ms.push(time);
+        candles.open.push(number_at(1)?);
+        candles.high.push(number_at(2)?);
+        candles.low.push(number_at(3)?);
+        candles.close.push(number_at(4)?);
+        candles.quote_volume.push(number_at(6)?);
+        candles.taker_buy_quote.push(number_at(8)?);
+    }
+    Ok(candles)
+}
+
+/// Parses a funding CSV: `time_ms, rate`, with or without a header line.
+pub fn parse_funding(text: &str) -> io::Result<Vec<(i64, f64)>> {
+    let mut payments = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split(',');
+        let time = fields.next().and_then(|f| f.parse::<i64>().ok());
+        let rate = fields.next().and_then(|f| f.parse::<f64>().ok());
+        match (time, rate) {
+            (Some(time), Some(rate)) => payments.push((time, rate)),
+            _ if number == 0 => continue, // header
+            _ => {
+                return Err(invalid(format!(
+                    "line {}: bad funding row",
+                    number + 1
+                )));
+            }
+        }
+    }
+    Ok(payments)
+}
+
+impl Panel {
+    /// Puts the candles and funding payments of several coins on one
+    /// clock with bars of `step_ms`. The clock starts at the earliest
+    /// candle and ends at the latest.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is no candle at all, or a candle does not start on
+    /// a multiple of `step_ms`.
+    pub fn from_parts(parts: &[CoinHistory], step_ms: i64) -> Self {
+        let times = || parts.iter().flat_map(|p| &p.candles.open_time_ms);
+        let start_ms = *times().min().expect("at least one candle");
+        let end_ms = *times().max().expect("at least one candle");
+        let bars = ((end_ms - start_ms) / step_ms) as usize + 1;
+        let coins = parts.len();
+
+        let nan = || Array2::from_elem((bars, coins), f64::NAN);
+        let mut panel = Self {
+            symbols: parts.iter().map(|p| p.symbol.clone()).collect(),
+            start_ms,
+            step_ms,
+            open: nan(),
+            high: nan(),
+            low: nan(),
+            close: nan(),
+            quote_volume: nan(),
+            taker_buy_quote: nan(),
+            funding: Array2::zeros((bars, coins)),
+            last_funding: nan(),
+        };
+
+        for (coin, part) in parts.iter().enumerate() {
+            let (name, candles) = (&part.symbol, &part.candles);
+            for (row, &time) in candles.open_time_ms.iter().enumerate() {
+                assert!(
+                    (time - start_ms) % step_ms == 0,
+                    "{name}: candle at {time} is off the {step_ms} ms grid"
+                );
+                let bar = ((time - start_ms) / step_ms) as usize;
+                panel.open[[bar, coin]] = candles.open[row];
+                panel.high[[bar, coin]] = candles.high[row];
+                panel.low[[bar, coin]] = candles.low[row];
+                panel.close[[bar, coin]] = candles.close[row];
+                panel.quote_volume[[bar, coin]] = candles.quote_volume[row];
+                panel.taker_buy_quote[[bar, coin]] =
+                    candles.taker_buy_quote[row];
+            }
+
+            // A payment at time `tau` belongs to the bar that ends at or
+            // after `tau`: bar `b` with `open(b) < tau <= open(b + 1)`.
+            // Exchanges stamp payments a few milliseconds late, so times
+            // are rounded to the minute first.
+            const MINUTE_MS: i64 = 60_000;
+            let mut sorted = part.funding.clone();
+            sorted.sort_by_key(|&(time, _)| time);
+            let mut known_from: Vec<(usize, f64)> = Vec::new();
+            for (time, rate) in sorted {
+                let time =
+                    (time + MINUTE_MS / 2).div_euclid(MINUTE_MS) * MINUTE_MS;
+                let since_start = time - start_ms;
+                if since_start <= 0 {
+                    // Before the first bar: nobody in this panel paid it,
+                    // but the rate is known from bar 0 on.
+                    known_from.push((0, rate));
+                    continue;
+                }
+                let bar = ((since_start + step_ms - 1) / step_ms - 1) as usize;
+                if bar >= bars {
+                    break;
+                }
+                panel.funding[[bar, coin]] += rate;
+                known_from.push((bar, rate));
+            }
+            let mut latest = f64::NAN;
+            let mut next = 0;
+            for bar in 0..bars {
+                while next < known_from.len() && known_from[next].0 <= bar {
+                    latest = known_from[next].1;
+                    next += 1;
+                }
+                panel.last_funding[[bar, coin]] = latest;
+            }
+        }
+        panel
+    }
+
+    /// Loads every `<SYMBOL>.csv` in `dir` (and `<SYMBOL>.funding.csv`
+    /// next to it, if present), sorted by name. `only` restricts the coins
+    /// to the given names.
+    pub fn load_dir(
+        dir: &Path,
+        step_ms: i64,
+        only: Option<&[String]>,
+    ) -> io::Result<Self> {
+        let mut names: Vec<String> = fs::read_dir(dir)?
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| {
+                name.ends_with(".csv") && !name.ends_with(".funding.csv")
+            })
+            .map(|name| name.trim_end_matches(".csv").to_owned())
+            .filter(|name| only.is_none_or(|only| only.contains(name)))
+            .collect();
+        names.sort();
+        if names.is_empty() {
+            return Err(invalid(format!(
+                "no candle files (<SYMBOL>.csv) in {}",
+                dir.display()
+            )));
+        }
+
+        let mut parts = Vec::new();
+        for name in names {
+            let candles = parse_candles(&fs::read_to_string(
+                dir.join(format!("{name}.csv")),
+            )?)?;
+            let funding_path = dir.join(format!("{name}.funding.csv"));
+            let funding = if funding_path.exists() {
+                parse_funding(&fs::read_to_string(funding_path)?)?
+            } else {
+                Vec::new()
+            };
+            parts.push(CoinHistory {
+                symbol: name,
+                candles,
+                funding,
+            });
+        }
+        Ok(Self::from_parts(&parts, step_ms))
+    }
+
+    pub fn n_bars(&self) -> usize {
+        self.close.nrows()
+    }
+
+    pub fn n_coins(&self) -> usize {
+        self.close.ncols()
+    }
+
+    /// Opening time of `bar` in milliseconds since 1970 (UTC).
+    pub fn open_time_ms(&self, bar: usize) -> i64 {
+        self.start_ms + bar as i64 * self.step_ms
+    }
+
+    /// Bars per year, to turn per-bar numbers into yearly ones.
+    pub fn bars_per_year(&self) -> f64 {
+        365.25 * 24.0 * HOUR_MS as f64 / self.step_ms as f64
+    }
+
+    /// The opening time of `bar` as `YYYY-MM-DD HH:MM` (UTC).
+    pub fn date(&self, bar: usize) -> String {
+        format_time(self.open_time_ms(bar))
+    }
+}
+
+/// Milliseconds since 1970 as `YYYY-MM-DD HH:MM` (UTC).
+pub fn format_time(ms: i64) -> String {
+    let minutes = ms.div_euclid(60_000);
+    let (days, minute_of_day) =
+        (minutes.div_euclid(1440), minutes.rem_euclid(1440));
+    // Days since 1970-01-01 to a calendar date (Howard Hinnant's
+    // `civil_from_days`).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524
+        - day_of_era / 146_096)
+        / 365;
+    let day_of_year =
+        day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let mp = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        minute_of_day / 60,
+        minute_of_day % 60
+    )
+}

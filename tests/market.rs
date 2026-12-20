@@ -1,0 +1,551 @@
+//! Tests of the market module: loading, features without look-ahead,
+//! ridge, the regressor, walk-forward folds and backtest bookkeeping.
+
+use ndarray::{Array2, array, s};
+use nn::Float;
+use nn::autograd::{GRADIENT_TOLERANCE, Tensor, check_gradients};
+use nn::market::backtest::{self, BacktestConfig, target_weights};
+use nn::market::metrics::{correlation, rank_correlation, ranks, wide};
+use nn::market::{
+    Candles, CoinHistory, FeatureConfig, HOUR_MS, Panel, Regressor, Ridge,
+    Scaler, TrainConfig, WalkForward, build_dataset, format_time,
+    parse_candles, parse_funding, train,
+};
+
+/// A small deterministic random generator (xorshift), so the synthetic
+/// markets are the same on every run.
+struct Random(u64);
+
+impl Random {
+    /// Uniform in `[0, 1)`.
+    fn uniform(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Roughly normal with mean 0 and spread 1 (sum of 12 uniforms).
+    fn normal(&mut self) -> f64 {
+        (0..12).map(|_| self.uniform()).sum::<f64>() - 6.0
+    }
+}
+
+/// A synthetic market of `coins` random walks. With `signal > 0` the
+/// buying pressure of one bar (the taker imbalance) pushes the next bar's
+/// return by `signal` typical moves, an effect a model can find.
+fn synthetic_panel(bars: usize, coins: usize, signal: f64, seed: u64) -> Panel {
+    let mut random = Random(seed);
+    let parts: Vec<CoinHistory> = (0..coins)
+        .map(|coin| {
+            let sigma = 0.004 * (1.0 + coin as f64 * 0.3);
+            let mut candles = Candles::default();
+            let mut price = 100.0 * (1.0 + coin as f64);
+            let mut imbalance = 0.0;
+            for bar in 0..bars {
+                let open = price;
+                let step = sigma * (signal * imbalance + random.normal());
+                price *= step.exp();
+                let wick = 1.0 + 0.2 * sigma * random.uniform();
+                imbalance = 2.0 * random.uniform() - 1.0;
+                let volume = 1e6 * (0.5 + random.uniform());
+                candles.open_time_ms.push(bar as i64 * HOUR_MS);
+                candles.open.push(open);
+                candles.high.push(open.max(price) * wick);
+                candles.low.push(open.min(price) / wick);
+                candles.close.push(price);
+                candles.quote_volume.push(volume);
+                candles
+                    .taker_buy_quote
+                    .push(volume * (1.0 + imbalance) / 2.0);
+            }
+            CoinHistory {
+                symbol: format!("COIN{coin}"),
+                candles,
+                funding: Vec::new(),
+            }
+        })
+        .collect();
+    Panel::from_parts(&parts, HOUR_MS)
+}
+
+// ------------------------------------------------------------ loading
+
+#[test]
+fn candle_files_parse_with_and_without_header() {
+    let body = "1704067200000,42314.0,42603.2,42289.6,42503.5,8459.4,\
+                359196345.0,88278,199033806.8\n";
+    let header = "open_time_ms,open,high,low,close,volume,quote_volume,\
+                  trades,taker_buy_quote_volume\n";
+    let plain = parse_candles(body).unwrap();
+    let with_header = parse_candles(&format!("{header}{body}")).unwrap();
+    assert_eq!(plain, with_header);
+    assert_eq!(plain.open_time_ms, [1_704_067_200_000]);
+    assert_eq!(plain.close, [42503.5]);
+    assert_eq!(plain.quote_volume, [359_196_345.0]);
+    assert_eq!(plain.taker_buy_quote, [199_033_806.8]);
+
+    assert!(parse_candles("1704067200000,1,2\n").is_err());
+    assert!(parse_candles(&format!("{body}oops,1,2,3,4,5,6,7,8\n")).is_err());
+}
+
+#[test]
+fn funding_files_parse() {
+    let payments =
+        parse_funding("time_ms,rate\n1704067200000,0.0001\n5,-0.0002\n")
+            .unwrap();
+    assert_eq!(payments, [(1_704_067_200_000, 0.0001), (5, -0.0002)]);
+    assert!(parse_funding("1,0.1\nbroken\n").is_err());
+}
+
+#[test]
+fn time_formats_as_utc_date() {
+    assert_eq!(format_time(0), "1970-01-01 00:00");
+    assert_eq!(format_time(1_704_067_200_000), "2024-01-01 00:00");
+    assert_eq!(format_time(1_709_251_199_000), "2024-02-29 23:59");
+    assert_eq!(format_time(1_796_079_600_000), "2026-11-30 23:00");
+}
+
+/// Coins that start late leave `NaN`, and a funding payment belongs to
+/// the bar that ends when it is paid.
+#[test]
+fn panel_aligns_coins_and_funding() {
+    let candles = |times: &[i64]| Candles {
+        open_time_ms: times.iter().map(|t| t * HOUR_MS).collect(),
+        open: vec![1.0; times.len()],
+        high: vec![1.0; times.len()],
+        low: vec![1.0; times.len()],
+        close: times.iter().map(|&t| 10.0 + t as f64).collect(),
+        quote_volume: vec![1.0; times.len()],
+        taker_buy_quote: vec![0.5; times.len()],
+    };
+    let panel = Panel::from_parts(
+        &[
+            CoinHistory {
+                symbol: "A".into(),
+                candles: candles(&[0, 1, 2, 3]),
+                // Paid at the end of bar 1 (3 ms late) and inside bar 3.
+                funding: vec![
+                    (2 * HOUR_MS + 3, 0.001),
+                    (3 * HOUR_MS + HOUR_MS / 2, -0.002),
+                ],
+            },
+            CoinHistory {
+                symbol: "B".into(),
+                candles: candles(&[2, 3]),
+                funding: Vec::new(),
+            },
+        ],
+        HOUR_MS,
+    );
+    assert_eq!(panel.symbols, ["A", "B"]);
+    assert_eq!((panel.n_bars(), panel.n_coins()), (4, 2));
+    assert_eq!(panel.close.column(0).to_vec(), [10.0, 11.0, 12.0, 13.0]);
+    assert!(panel.close[[0, 1]].is_nan() && panel.close[[1, 1]].is_nan());
+    assert_eq!(panel.close[[2, 1]], 12.0);
+
+    assert_eq!(panel.funding.column(0).to_vec(), [0.0, 0.001, 0.0, -0.002]);
+    assert!(panel.last_funding[[0, 0]].is_nan());
+    assert_eq!(panel.last_funding[[1, 0]], 0.001);
+    assert_eq!(panel.last_funding[[2, 0]], 0.001);
+    assert_eq!(panel.last_funding[[3, 0]], -0.002);
+    assert!(panel.last_funding.column(1).iter().all(|v| v.is_nan()));
+}
+
+// ----------------------------------------------------------- features
+
+/// The central safety check: features of a bar must not change when
+/// anything after that bar changes. If this fails, a backtest sees the
+/// future and its results are worthless.
+#[test]
+fn features_do_not_see_the_future() {
+    let config = FeatureConfig {
+        long_window: 48,
+        short_window: 12,
+        ..FeatureConfig::default()
+    };
+    let panel = synthetic_panel(200, 6, 0.0, 7);
+    let before = build_dataset(&panel, &config);
+
+    // Rewrite every table from bar `cut + 1` on.
+    let cut = 150;
+    let mut changed = panel.clone();
+    for table in [
+        &mut changed.open,
+        &mut changed.high,
+        &mut changed.low,
+        &mut changed.close,
+        &mut changed.quote_volume,
+        &mut changed.taker_buy_quote,
+    ] {
+        table
+            .slice_mut(s![cut + 1.., ..])
+            .mapv_inplace(|v| v * 1.37);
+    }
+    changed.funding.slice_mut(s![cut + 1.., ..]).fill(0.01);
+    changed.last_funding.slice_mut(s![cut + 1.., ..]).fill(0.01);
+    let after = build_dataset(&changed, &config);
+
+    let rows = before.rows(&(0..cut + 1));
+    assert_eq!(rows, after.rows(&(0..cut + 1)));
+    assert!(rows.len() > 100, "the test needs samples before the cut");
+    assert_eq!(
+        before.x.slice(s![rows.clone(), ..]),
+        after.x.slice(s![rows.clone(), ..]),
+        "features changed when only the future changed"
+    );
+    // Targets may look ahead by exactly `horizon` bars and no further.
+    let settled = before.rows(&(0..cut + 1 - config.horizon));
+    assert_eq!(
+        before.y.slice(s![settled.clone(), ..]),
+        after.y.slice(s![settled, ..])
+    );
+    // And the change is visible after the cut, so the test can fail.
+    let later = before.rows(&(cut + 1..200));
+    assert_ne!(
+        before.x.slice(s![later.clone(), ..]),
+        after.x.slice(s![later, ..])
+    );
+}
+
+#[test]
+fn dataset_is_relative_and_sorted() {
+    let panel = synthetic_panel(400, 6, 0.0, 3);
+    let dataset = build_dataset(&panel, &FeatureConfig::default());
+    assert!(!dataset.is_empty());
+    assert_eq!(dataset.n_features(), dataset.feature_names.len());
+    assert!(dataset.bar.is_sorted());
+    assert!(dataset.x.iter().chain(&dataset.y).all(|v| v.is_finite()));
+
+    // Within a bar the relative moves of all coins cancel.
+    let bars = dataset.bar_range();
+    let rows = dataset.rows(&(bars.start..bars.start + 1));
+    assert_eq!(rows.len(), 6);
+    let sum: f64 = dataset.relative_move[rows].iter().sum();
+    assert!(sum.abs() < 1e-12, "relative moves sum to {sum}");
+
+    // No samples before a full long window, or too close to the end.
+    assert!(bars.start >= 168);
+    assert!(bars.end < 400);
+}
+
+#[test]
+fn scaler_uses_the_given_rows() {
+    let x: Array2<Float> = array![[1.0, 5.0], [3.0, 5.0]];
+    let scaler = Scaler::fit(&x);
+    let scaled = scaler.transform(&x);
+    assert_eq!(scaled, array![[-1.0, 0.0], [1.0, 0.0]]);
+}
+
+// ------------------------------------------------------------- models
+
+#[test]
+fn ridge_recovers_a_linear_rule() {
+    let mut random = Random(11);
+    let n = 400;
+    let x = Array2::from_shape_fn((n, 3), |_| random.normal() as Float);
+    let y = Array2::from_shape_fn((n, 1), |(i, _)| {
+        2.0 * x[[i, 0]] - 0.5 * x[[i, 1]] + 0.25
+    });
+    let exact = Ridge::fit(&x, &y, 0.0);
+    for (weight, expected) in exact.weights.iter().zip([2.0, -0.5, 0.0]) {
+        assert!((weight - expected).abs() < 1e-4, "weights {exact:?}");
+    }
+    assert!((exact.intercept - 0.25).abs() < 1e-4);
+    let predicted = exact.predict(&x);
+    assert!((predicted[0] - wide(y[[0, 0]])).abs() < 1e-4);
+
+    // A penalty shrinks the weights toward zero.
+    let shrunk = Ridge::fit(&x, &y, 1.0);
+    assert!(shrunk.weights[0].abs() < exact.weights[0].abs() * 0.7);
+}
+
+#[test]
+fn losses_match_their_formulas_and_gradients() {
+    let predictions = Tensor::param(array![[0.3], [-0.5], [2.0], [-3.0]]);
+    let targets = Tensor::new(array![[0.0], [0.0], [0.0], [0.0]]);
+
+    // (0.09 + 0.25 + 4 + 9) / 4
+    assert!((predictions.mse(&targets).item() - 3.335).abs() < 1e-5);
+    // (0.045 + 0.125 + 1.5 + 2.5) / 4
+    assert!((predictions.huber(&targets, 1.0).item() - 1.0425).abs() < 1e-5);
+
+    for loss in [
+        (|p: &Tensor, t: &Tensor| p.mse(t)) as fn(&Tensor, &Tensor) -> Tensor,
+        |p: &Tensor, t: &Tensor| p.huber(t, 1.0),
+    ] {
+        let error = check_gradients(std::slice::from_ref(&predictions), || {
+            loss(&predictions, &targets)
+        });
+        assert!(error < GRADIENT_TOLERANCE, "gradient error {error}");
+    }
+}
+
+#[test]
+fn regressor_starts_at_zero_and_learns_an_interaction() {
+    let mut random = Random(5);
+    let sample = |n: usize, random: &mut Random| {
+        let x = Array2::from_shape_fn((n, 2), |_| random.normal() as Float);
+        // The product of two features: invisible to a linear model.
+        let y = Array2::from_shape_fn((n, 1), |(i, _)| x[[i, 0]] * x[[i, 1]]);
+        (x, y)
+    };
+    let (x_train, y_train) = sample(2000, &mut random);
+    let (x_validation, y_validation) = sample(500, &mut random);
+
+    let mut model = Regressor::new(2, &[16, 16]);
+    assert!(model.predict(&x_validation).iter().all(|&p| p == 0.0));
+
+    let config = TrainConfig {
+        epochs: 60,
+        batch_size: 64,
+        learning_rate: 3e-3,
+        weight_decay: 0.0,
+        patience: 60,
+        ..TrainConfig::default()
+    };
+    let history = train(
+        &mut model,
+        &x_train,
+        &y_train,
+        &x_validation,
+        &y_validation,
+        &config,
+    );
+    assert!(history.last().unwrap().train_loss < history[0].train_loss);
+
+    let targets: Vec<f64> = y_validation.iter().map(|&v| wide(v)).collect();
+    let network = correlation(&model.predict(&x_validation).to_vec(), &targets);
+    let linear = Ridge::fit(&x_train, &y_train, 0.0);
+    let ridge = correlation(&linear.predict(&x_validation).to_vec(), &targets);
+    assert!(network > 0.8, "network correlation {network}");
+    assert!(ridge.abs() < 0.2, "ridge correlation {ridge}");
+}
+
+// ------------------------------------------------------- walk forward
+
+#[test]
+fn folds_keep_the_future_out() {
+    let walk = WalkForward {
+        min_train: 100,
+        max_train: None,
+        validation: 20,
+        test: 30,
+        gap: 2,
+    };
+    let folds = walk.folds(10..200);
+    assert_eq!(folds.len(), 3);
+    assert_eq!(folds[0].train, 10..110);
+    assert_eq!(folds[0].validation, 112..132);
+    assert_eq!(folds[0].test, 134..164);
+    assert_eq!(folds[1].train, 10..140);
+    assert_eq!(folds[1].test, 164..194);
+    // The last test block is cut at the end of the data.
+    assert_eq!(folds[2].test, 194..200);
+    for fold in &folds {
+        assert!(fold.train.end + walk.gap <= fold.validation.start);
+        assert!(fold.validation.end + walk.gap <= fold.test.start);
+    }
+
+    let rolling = WalkForward {
+        max_train: Some(100),
+        ..walk
+    };
+    assert_eq!(rolling.folds(10..200)[1].train, 40..140);
+    assert!(rolling.folds(0..100).is_empty());
+}
+
+// ----------------------------------------------------------- backtest
+
+#[test]
+fn ranks_and_rank_correlation() {
+    assert_eq!(ranks(&[10.0, 30.0, 20.0, 30.0]), [0.0, 2.5, 1.0, 2.5]);
+    let a = [1.0, 2.0, 3.0, 4.0];
+    assert!(
+        (rank_correlation(&a, &[1.0, 10.0, 100.0, 1000.0]) - 1.0).abs() < 1e-12
+    );
+    assert!((rank_correlation(&a, &[4.0, 3.0, 2.0, 1.0]) + 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn target_weights_balance_risk_with_unit_exposure() {
+    let predictions = [0.5, -0.1, f64::NAN, 0.3];
+    let sigma = [0.01, 0.02, 0.01, 0.04];
+    let weights = target_weights(&predictions, &sigma);
+    assert_eq!(weights[2], 0.0);
+    assert!((weights.iter().map(|w| w.abs()).sum::<f64>() - 1.0).abs() < 1e-12);
+    // Long and short carry the same risk: weight x volatility cancels.
+    let risk: f64 = weights.iter().zip(sigma).map(|(w, s)| w * s).sum();
+    assert!(risk.abs() < 1e-12, "net risk {risk}");
+    // Above-average predictions are bought, the wilder coin less so.
+    assert!(weights[0] > 0.0 && weights[3] > 0.0 && weights[1] < 0.0);
+    assert!(weights[0] > weights[3]);
+
+    // Nothing to rank: no position.
+    assert_eq!(target_weights(&[0.0, 0.0], &[0.01, 0.01]), [0.0, 0.0]);
+    assert_eq!(target_weights(&[1.0, f64::NAN], &[0.01, 0.01]), [0.0, 0.0]);
+    assert_eq!(target_weights(&[1.0, 2.0], &[0.01, f64::NAN]), [0.0, 0.0]);
+}
+
+/// Two coins, three bars, every number checked by hand.
+#[test]
+fn backtest_counts_price_funding_and_costs() {
+    let table = |rows: [[f64; 2]; 3]| {
+        Array2::from_shape_vec((3, 2), rows.concat()).unwrap()
+    };
+    let close = table([[100.0, 100.0], [110.0, 100.0], [110.0, 90.0]]);
+    let panel = Panel {
+        symbols: vec!["A".into(), "B".into()],
+        start_ms: 0,
+        step_ms: HOUR_MS,
+        open: close.clone(),
+        high: close.clone(),
+        low: close.clone(),
+        close,
+        quote_volume: Array2::ones((3, 2)),
+        taker_buy_quote: Array2::ones((3, 2)),
+        // Coin A's longs pay 1% during bar 1.
+        funding: table([[0.0, 0.0], [0.01, 0.0], [0.0, 0.0]]),
+        last_funding: Array2::zeros((3, 2)),
+    };
+    let sigma = Array2::from_elem((3, 2), 0.01);
+    // Bar 0: long A, short B. Bar 1: the opposite.
+    let predictions = table([[1.0, -1.0], [-1.0, 1.0], [0.0, 0.0]]);
+
+    let result = backtest::run(
+        &panel,
+        &sigma,
+        &predictions,
+        0..3,
+        &BacktestConfig::default(),
+    );
+    // Bar 0 -> 1: +0.5 of A rises 10%; pays 1% funding on 0.5.
+    // Bar 1 -> 2: +0.5 of B falls 10%.
+    let close_to = |a: &[f64], b: &[f64]| {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-12)
+    };
+    assert!(
+        close_to(&result.price, &[0.05, -0.05]),
+        "{:?}",
+        result.price
+    );
+    assert!(close_to(&result.funding, &[-0.005, 0.0]));
+    // Open 1, flip 2, plus 1 for closing at the end.
+    assert!(close_to(&result.turnover, &[1.0, 3.0]));
+
+    // 10 bp on 4 units traded is 0.004 in total.
+    let net: f64 = result.net(10.0).iter().sum();
+    assert!((net - (-0.005 - 0.004)).abs() < 1e-12, "net {net}");
+    let summary = result.summary(10.0, 8766.0);
+    assert_eq!(summary.bars, 2);
+    assert!((summary.breakeven_bps - (-0.005 / 4.0 * 1e4)).abs() < 1e-9);
+    assert!((summary.turnover - 2.0).abs() < 1e-12);
+
+    // Moving half of the way trades half as much at first.
+    let slow = backtest::run(
+        &panel,
+        &sigma,
+        &predictions,
+        0..3,
+        &BacktestConfig {
+            smoothing: 0.5,
+            ..BacktestConfig::default()
+        },
+    );
+    assert!((slow.turnover[0] - 0.5).abs() < 1e-12);
+    assert!((slow.price[0] - 0.025).abs() < 1e-12);
+}
+
+/// End to end on a synthetic market with a planted effect: the models
+/// find it out of sample, the backtest turns it into profit, and a rule
+/// that looks at the wrong thing finds nothing.
+#[test]
+fn planted_signal_is_found_out_of_sample() {
+    let panel = synthetic_panel(1500, 8, 0.3, 42);
+    let dataset = build_dataset(&panel, &FeatureConfig::default());
+    let folds = WalkForward {
+        min_train: 700,
+        max_train: None,
+        validation: 200,
+        test: 400,
+        gap: 1,
+    }
+    .folds(dataset.bar_range());
+    let fold = &folds[0];
+
+    let part = |bars| {
+        let rows = dataset.rows(bars);
+        (
+            dataset.x.slice(s![rows.clone(), ..]).to_owned(),
+            dataset.y.slice(s![rows.clone(), ..]).to_owned(),
+            rows,
+        )
+    };
+    let (x_train, y_train, _) = part(&fold.train);
+    let (x_validation, y_validation, _) = part(&fold.validation);
+    let (x_test, _, test_rows) = part(&fold.test);
+    let scaler = Scaler::fit(&x_train);
+    let (x_train, x_validation, x_test_scaled) = (
+        scaler.transform(&x_train),
+        scaler.transform(&x_validation),
+        scaler.transform(&x_test),
+    );
+
+    let ridge = Ridge::fit(&x_train, &y_train, 0.1);
+    let mut network = Regressor::new(dataset.n_features(), &[16]);
+    train(
+        &mut network,
+        &x_train,
+        &y_train,
+        &x_validation,
+        &y_validation,
+        &TrainConfig {
+            batch_size: 128,
+            ..TrainConfig::default()
+        },
+    );
+
+    let taker = dataset
+        .feature_names
+        .iter()
+        .position(|name| name == "taker_1")
+        .unwrap();
+    let largest = (0..ridge.weights.len())
+        .max_by(|&a, &b| {
+            ridge.weights[a].abs().total_cmp(&ridge.weights[b].abs())
+        })
+        .unwrap();
+    assert_eq!(largest, taker, "ridge should lean on the planted feature");
+
+    let ridge_test = ridge.predict(&x_test_scaled);
+    let network_test = network.predict(&x_test_scaled);
+    let shape = (panel.n_bars(), panel.n_coins());
+    let mut tables = vec![Array2::from_elem(shape, f64::NAN); 3];
+    for (i, row) in test_rows.enumerate() {
+        let at = [dataset.bar[row], dataset.coin[row]];
+        tables[0][at] = ridge_test[i];
+        tables[1][at] = network_test[i];
+        tables[2][at] = -wide(x_test[[i, nn::market::RET_1]]);
+    }
+    let summary = |table: &Array2<f64>| {
+        backtest::run(
+            &panel,
+            &dataset.sigma,
+            table,
+            fold.test.clone(),
+            &BacktestConfig::default(),
+        )
+        .summary(0.0, panel.bars_per_year())
+    };
+    let (ridge, network, fade) = (
+        summary(&tables[0]),
+        summary(&tables[1]),
+        summary(&tables[2]),
+    );
+    assert!(ridge.ic > 0.1, "ridge IC {}", ridge.ic);
+    assert!(ridge.ic_t > 5.0 && ridge.breakeven_bps > 0.0);
+    assert!(network.ic > 0.07, "network IC {}", network.ic);
+    assert!(network.gross_bp > 0.0);
+    assert!(fade.ic.abs() < 0.05, "fade IC {}", fade.ic);
+}

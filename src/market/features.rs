@@ -1,0 +1,486 @@
+//! From candles to training samples.
+//!
+//! One sample is one coin at the close of one bar: a row of features that
+//! were all known at that moment, and as target what the coin did next
+//! *relative to the other coins*.
+//!
+//! # Why relative?
+//!
+//! Most of a coin's hourly move is the whole market moving. Whether the
+//! market goes up next hour is the hardest thing to predict and the first
+//! thing everybody tries. Which coins do a little better than the others
+//! is a different question, and a strategy built on it (buy the predicted
+//! winners, sell the predicted losers) does not care where the market
+//! goes. So the target is a coin's forward move minus the average forward
+//! move of all coins, and most features are likewise a coin's value minus
+//! the average over coins.
+//!
+//! # Why divide by volatility first?
+//!
+//! A 1% move is an ordinary hour for a small coin and a rare one for
+//! Bitcoin. Returns are divided by the coin's own recent volatility, so a
+//! value of 1 means "one typical move" for every coin.
+//!
+//! The order matters: divide first, then subtract the average. When the
+//! market rises 1%, Bitcoin typically rises 0.8% and a small coin 1.5%.
+//! In percent Bitcoin "underperformed", although nothing happened except
+//! the market moving. In typical moves both made about the same move, and
+//! subtracting the average leaves roughly zero for both, as it should.
+//!
+//! # No peeking
+//!
+//! Every feature of bar `t` uses candles up to and including bar `t`
+//! only. The test `features_do_not_see_the_future` changes later candles
+//! and checks that nothing moves.
+
+use std::f64::consts::TAU;
+use std::ops::Range;
+
+use ndarray::Array2;
+
+use super::metrics::wide;
+use super::panel::{HOUR_MS, Panel};
+use crate::Float;
+
+/// How samples are built.
+#[derive(Debug, Clone)]
+pub struct FeatureConfig {
+    /// Bars the position is held: the target is the return over the next
+    /// `horizon` bars.
+    pub horizon: usize,
+    /// Bars between the features and the trade. 0 trades at the close the
+    /// features were computed from. 1 waits a full bar, a harsh check of
+    /// how quickly a signal fades.
+    pub delay: usize,
+    /// Bars of the long volatility window (default one week of hours).
+    pub long_window: usize,
+    /// Bars of the short window (default one day of hours).
+    pub short_window: usize,
+    /// A bar is used only if at least this many coins have a full sample:
+    /// "relative to the other coins" means little with two coins.
+    pub min_coins: usize,
+}
+
+impl Default for FeatureConfig {
+    fn default() -> Self {
+        Self {
+            horizon: 1,
+            delay: 0,
+            long_window: 168,
+            short_window: 24,
+            min_coins: 5,
+        }
+    }
+}
+
+/// Features and targets are cut off at this many typical moves, so that
+/// one flash crash cannot dominate a fit.
+pub const CLIP: f64 = 5.0;
+
+/// Per-coin features, each made relative to the average over coins.
+const COIN_FEATURES: [&str; 15] = [
+    "ret_1",
+    "ret_4",
+    "ret_short",
+    "ret_mid",
+    "ret_long",
+    "vol_ratio",
+    "volume_1",
+    "volume_short",
+    "taker_1",
+    "taker_short",
+    "range_1",
+    "close_location",
+    "funding_last",
+    "funding_short",
+    "range_position",
+];
+/// Column of the last bar's relative move, which the rule "fade the last
+/// bar" uses.
+pub const RET_1: usize = 0;
+/// Column of the relative move over the short window (a day of hourly
+/// bars), which the rule "follow the last day" uses.
+pub const RET_SHORT: usize = 2;
+
+/// Market-wide features, the same for every coin of a bar. A linear model
+/// cannot use them for a relative target; a network can, through
+/// interactions ("reversal is stronger when the market is wild").
+const MARKET_FEATURES: [&str; 10] = [
+    "market_ret_1",
+    "market_ret_short",
+    "market_ret_long",
+    "market_vol_ratio",
+    "market_taker_1",
+    "dispersion_short",
+    "hour_sin",
+    "hour_cos",
+    "weekday_sin",
+    "weekday_cos",
+];
+
+/// Training samples, sorted by bar and then by coin.
+#[derive(Debug, Clone)]
+pub struct Dataset {
+    pub feature_names: Vec<String>,
+    /// `samples x features`.
+    pub x: Array2<Float>,
+    /// `samples x 1`: the forward move (return over the horizon divided
+    /// by the coin's volatility) minus the average forward move of the
+    /// bar's coins, clipped to ±[`CLIP`].
+    pub y: Array2<Float>,
+    /// Bar of each sample.
+    pub bar: Vec<usize>,
+    /// Coin (column of the panel) of each sample.
+    pub coin: Vec<usize>,
+    /// The target of each sample before clipping.
+    pub relative_move: Vec<f64>,
+    /// `bars x coins`: the volatility per bar of every coin as estimated
+    /// at that bar, `NaN` where there is not enough history.
+    pub sigma: Array2<f64>,
+}
+
+impl Dataset {
+    pub fn len(&self) -> usize {
+        self.bar.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bar.is_empty()
+    }
+
+    pub fn n_features(&self) -> usize {
+        self.x.ncols()
+    }
+
+    /// The sample rows whose bar lies in `bars`.
+    pub fn rows(&self, bars: &Range<usize>) -> Range<usize> {
+        let start = self.bar.partition_point(|&b| b < bars.start);
+        let end = self.bar.partition_point(|&b| b < bars.end);
+        start..end
+    }
+
+    /// The first and one-past-the-last bar that have samples.
+    pub fn bar_range(&self) -> Range<usize> {
+        match (self.bar.first(), self.bar.last()) {
+            (Some(&first), Some(&last)) => first..last + 1,
+            _ => 0..0,
+        }
+    }
+}
+
+/// Sum over the last `window` entries ending at each position; `NaN` while
+/// the window is not full or contains a `NaN`.
+fn rolling_sum(series: &[f64], window: usize) -> Vec<f64> {
+    let mut sum = 0.0;
+    let mut missing = 0usize;
+    let mut out = vec![f64::NAN; series.len()];
+    for t in 0..series.len() {
+        if series[t].is_nan() {
+            missing += 1;
+        } else {
+            sum += series[t];
+        }
+        if t >= window {
+            let old = series[t - window];
+            if old.is_nan() {
+                missing -= 1;
+            } else {
+                sum -= old;
+            }
+        }
+        if t + 1 >= window && missing == 0 {
+            out[t] = sum;
+        }
+    }
+    out
+}
+
+/// Largest (or smallest) value of the last `window` entries; `NaN` if any
+/// is missing.
+fn rolling_extreme(series: &[f64], window: usize, largest: bool) -> Vec<f64> {
+    let mut out = vec![f64::NAN; series.len()];
+    for t in (window - 1)..series.len() {
+        let slice = &series[t + 1 - window..=t];
+        if slice.iter().any(|v| v.is_nan()) {
+            continue;
+        }
+        out[t] = if largest {
+            slice.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+        } else {
+            slice.iter().copied().fold(f64::INFINITY, f64::min)
+        };
+    }
+    out
+}
+
+/// The per-coin features of one coin, `bars x COIN_FEATURES`, and its
+/// volatility per bar. Rows without enough history are `NaN`.
+fn coin_features(
+    panel: &Panel,
+    coin: usize,
+    config: &FeatureConfig,
+) -> (Vec<[f64; COIN_FEATURES.len()]>, Vec<f64>) {
+    let bars = panel.n_bars();
+    let column = |table: &Array2<f64>| table.column(coin).to_vec();
+    let close = column(&panel.close);
+    let high = column(&panel.high);
+    let low = column(&panel.low);
+    let volume = column(&panel.quote_volume);
+    let taker = column(&panel.taker_buy_quote);
+    let funding = column(&panel.funding);
+
+    let (long, short) = (config.long_window, config.short_window);
+    let mid = (long * short).isqrt().max(short);
+
+    // One-bar log returns: ln(close[t] / close[t-1]).
+    let mut returns = vec![f64::NAN; bars];
+    for t in 1..bars {
+        returns[t] = (close[t] / close[t - 1]).ln();
+    }
+    let squared: Vec<f64> = returns.iter().map(|r| r * r).collect();
+    // Volatility as the root mean square return (the mean hourly return
+    // is tiny next to its spread, so it is not subtracted).
+    let vol = |window: usize| -> Vec<f64> {
+        rolling_sum(&squared, window)
+            .iter()
+            .map(|s| (s / window as f64).sqrt())
+            .collect()
+    };
+    let sigma_long = vol(long);
+    let sigma_short = vol(short);
+    let volume_short = rolling_sum(&volume, short);
+    let volume_long = rolling_sum(&volume, long);
+    let taker_short = rolling_sum(&taker, short);
+    let funding_short = rolling_sum(&funding, short);
+    let highest = rolling_extreme(&high, short, true);
+    let lowest = rolling_extreme(&low, short, false);
+
+    let mut rows = vec![[f64::NAN; COIN_FEATURES.len()]; bars];
+    for t in long..bars {
+        let sigma = sigma_long[t];
+        // A dead coin (no price change for a week) has no "typical move".
+        if sigma.is_nan() || sigma <= 0.0 {
+            continue;
+        }
+        // Return over the last `k` bars in typical moves: a sum of `k`
+        // independent moves is about sqrt(k) moves large.
+        let ret = |k: usize| {
+            (close[t] / close[t - k]).ln() / (sigma * (k as f64).sqrt())
+        };
+        let ratio = |a: f64, b: f64| (a / b).max(1e-3).ln();
+        let last_funding = panel.last_funding[[t, coin]];
+        let spread = high[t] - low[t];
+        rows[t] = [
+            ret(1),
+            ret(4),
+            ret(short),
+            ret(mid),
+            ret(long),
+            // Is the coin wilder or calmer than usual?
+            (sigma_short[t] / sigma).max(1e-3).ln(),
+            // Is it trading more than usual?
+            ratio(volume[t], volume_short[t] / short as f64),
+            ratio(volume_short[t] / short as f64, volume_long[t] / long as f64),
+            // Who was impatient, buyers (+) or sellers (-)?
+            if volume[t] > 0.0 {
+                2.0 * taker[t] / volume[t] - 1.0
+            } else {
+                0.0
+            },
+            if volume_short[t] > 0.0 {
+                2.0 * taker_short[t] / volume_short[t] - 1.0
+            } else {
+                0.0
+            },
+            // Size of the last candle and where in it the price closed.
+            (high[t] / low[t]).ln() / sigma,
+            if spread > 0.0 {
+                (close[t] - low[t]) / spread - 0.5
+            } else {
+                0.0
+            },
+            // Funding in basis points (hundredths of a percent): positive
+            // means longs are crowded and pay to stay in.
+            if last_funding.is_nan() {
+                0.0
+            } else {
+                last_funding * 1e4
+            },
+            funding_short[t] * 1e4,
+            // Where the price sits between the recent low (-0.5) and
+            // high (+0.5).
+            if highest[t] > lowest[t] {
+                (close[t] / lowest[t]).ln() / (highest[t] / lowest[t]).ln()
+                    - 0.5
+            } else {
+                0.0
+            },
+        ];
+        for value in &mut rows[t] {
+            *value = value.clamp(-2.0 * CLIP, 2.0 * CLIP);
+        }
+    }
+    (rows, sigma_long)
+}
+
+/// Builds the samples of a panel.
+pub fn build_dataset(panel: &Panel, config: &FeatureConfig) -> Dataset {
+    assert!(config.horizon > 0, "horizon must be at least one bar");
+    assert!(
+        config.short_window > 0 && config.long_window > config.short_window,
+        "need 0 < short_window < long_window"
+    );
+    let (bars, coins) = (panel.n_bars(), panel.n_coins());
+    let n_coin_features = COIN_FEATURES.len();
+    let n_features = n_coin_features + MARKET_FEATURES.len();
+
+    let per_coin: Vec<_> = (0..coins)
+        .map(|coin| coin_features(panel, coin, config))
+        .collect();
+    let mut sigma = Array2::from_elem((bars, coins), f64::NAN);
+    for (coin, (_, sigma_coin)) in per_coin.iter().enumerate() {
+        for t in 0..bars {
+            sigma[[t, coin]] = sigma_coin[t];
+        }
+    }
+
+    let mut x: Vec<Float> = Vec::new();
+    let mut y: Vec<Float> = Vec::new();
+    let mut bar = Vec::new();
+    let mut coin_of = Vec::new();
+    let mut relative_move = Vec::new();
+
+    let enter_offset = config.delay;
+    let exit_offset = config.delay + config.horizon;
+    let horizon_scale = (config.horizon as f64).sqrt();
+
+    for t in 0..bars.saturating_sub(exit_offset) {
+        // Coins with complete features and a complete target.
+        let mut valid = Vec::new();
+        let mut forward = Vec::new();
+        for (coin, (rows, _)) in per_coin.iter().enumerate() {
+            let row = &rows[t];
+            let enter = panel.close[[t + enter_offset, coin]];
+            let exit = panel.close[[t + exit_offset, coin]];
+            let ready = row.iter().all(|v| v.is_finite())
+                && enter.is_finite()
+                && exit.is_finite();
+            if ready {
+                valid.push(coin);
+                // The forward return in typical moves of this coin.
+                let typical = sigma[[t, coin]] * horizon_scale;
+                forward.push((exit / enter).ln() / typical);
+            }
+        }
+        if valid.len() < config.min_coins.max(2) {
+            continue;
+        }
+        let n = valid.len() as f64;
+
+        // Averages over coins, per feature.
+        let mut mean = [0.0; COIN_FEATURES.len()];
+        for &coin in &valid {
+            for (m, v) in mean.iter_mut().zip(&per_coin[coin].0[t]) {
+                *m += v / n;
+            }
+        }
+        let dispersion = (valid
+            .iter()
+            .map(|&coin| {
+                (per_coin[coin].0[t][RET_SHORT] - mean[RET_SHORT]).powi(2)
+            })
+            .sum::<f64>()
+            / n)
+            .sqrt();
+        let mean_forward = forward.iter().sum::<f64>() / n;
+
+        // The clock at the moment of the decision: the close of bar `t`.
+        let decision_ms = panel.open_time_ms(t + 1);
+        let hours = decision_ms as f64 / HOUR_MS as f64;
+        let hour_angle = TAU * (hours.rem_euclid(24.0)) / 24.0;
+        // 1970-01-01 was a Thursday; the phase does not matter to a model.
+        let weekday_angle = TAU * (hours.rem_euclid(168.0)) / 168.0;
+        let market = [
+            mean[0],
+            mean[2],
+            mean[4],
+            mean[5],
+            mean[8],
+            dispersion,
+            hour_angle.sin(),
+            hour_angle.cos(),
+            weekday_angle.sin(),
+            weekday_angle.cos(),
+        ];
+
+        for (&coin, &fwd) in valid.iter().zip(&forward) {
+            let row = &per_coin[coin].0[t];
+            for (value, m) in row.iter().zip(&mean) {
+                x.push((value - m).clamp(-CLIP, CLIP) as Float);
+            }
+            x.extend(market.iter().map(|&v| v.clamp(-CLIP, CLIP) as Float));
+            let relative = fwd - mean_forward;
+            y.push(relative.clamp(-CLIP, CLIP) as Float);
+            bar.push(t);
+            coin_of.push(coin);
+            relative_move.push(relative);
+        }
+    }
+
+    let samples = bar.len();
+    let feature_names = COIN_FEATURES
+        .iter()
+        .chain(&MARKET_FEATURES)
+        .map(|name| (*name).to_owned())
+        .collect();
+    Dataset {
+        feature_names,
+        x: Array2::from_shape_vec((samples, n_features), x)
+            .expect("one row of features per sample"),
+        y: Array2::from_shape_vec((samples, 1), y)
+            .expect("one target per sample"),
+        bar,
+        coin: coin_of,
+        relative_move,
+        sigma,
+    }
+}
+
+/// Shifts and scales every feature column to mean 0 and spread 1, with
+/// the numbers measured on the training rows only. Measuring them on all
+/// rows would let the test period leak into training.
+#[derive(Debug, Clone)]
+pub struct Scaler {
+    pub mean: Vec<Float>,
+    pub std: Vec<Float>,
+}
+
+impl Scaler {
+    pub fn fit(x: &Array2<Float>) -> Self {
+        let n = x.nrows().max(1) as f64;
+        let mut mean = Vec::new();
+        let mut std = Vec::new();
+        for column in x.columns() {
+            let m = column.iter().map(|&v| wide(v)).sum::<f64>() / n;
+            let variance =
+                column.iter().map(|&v| (wide(v) - m).powi(2)).sum::<f64>() / n;
+            mean.push(m as Float);
+            // A constant column stays constant instead of dividing by 0.
+            std.push(if variance > 1e-12 {
+                variance.sqrt() as Float
+            } else {
+                1.0
+            });
+        }
+        Self { mean, std }
+    }
+
+    pub fn transform(&self, x: &Array2<Float>) -> Array2<Float> {
+        let mut out = x.clone();
+        for (j, mut column) in out.columns_mut().into_iter().enumerate() {
+            let (m, s) = (self.mean[j], self.std[j]);
+            column.mapv_inplace(|v| (v - m) / s);
+        }
+        out
+    }
+}

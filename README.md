@@ -52,6 +52,10 @@ cargo run --release --features accelerate --example benchmark   # macOS
   with recurring span selection (mask a phrase, find it in the
   neighbouring passage); `Retriever` and `Reader` chain into extractive
   question answering
+- Market experiment (`market`): candles of many coins on one clock,
+  features without look-ahead, ridge regression, a small regression
+  network (`Tensor::huber`, `Tensor::mse`), walk-forward folds and a
+  backtest with trading costs and funding
 - Save and load models as JSON
 - Helpers: one-hot encoding, spiral test data
 
@@ -112,6 +116,7 @@ cargo run --release --example benchmark    # ms per training step
 cargo run --release --example build_corpus     # see "Pretraining on physics and electronics"
 cargo run --release --example tokenize_corpus  # see "Pretraining on physics and electronics"
 cargo run --release --example pretrain     # see "Pretraining on physics and electronics"
+cargo run --release --example market       # see "Ranking coins by their next hour"
 cargo run --release --example nnfs         # spiral data with Sequential
 cargo run --release --example nnfs_manual  # same network, gradients by hand
 cargo run --release --example mnist        # needs the data below
@@ -290,6 +295,78 @@ What to look for:
   the 10 M model should write mostly grammatical sentences about circuits
   and physics, with confidently wrong facts. Do not expect correct
   answers yet; that is what retrieval and later fine-tuning are for.
+
+## Ranking coins by their next hour
+
+A side branch away from text: `nn::market` asks whether a model can
+predict which perpetual futures do a little better than the others over
+the next hours, and tests the answer the hard way. It is an experiment
+with an open outcome, not a money machine. Published results put what is
+predictable at around one basis point (0.01%) per trade or less, which is
+below the fee of most exchanges and only becomes interesting on venues
+that charge none.
+
+### 1. Download (once)
+
+```sh
+uv run scripts/download_market_data.py                # 35 coins since 2021
+uv run scripts/download_market_data.py --symbols BTC,ETH,SOL --start 2023-01
+```
+
+Hourly candles and funding payments from Binance's free public archive
+(no account), about 300 MB under `data/market/`, 5 to 15 minutes. A DEX serves only a few
+months of hourly history, so this is the training history; the same coins
+trade on the perp DEXs within a few basis points of these prices.
+
+### 2. Run the experiment
+
+```sh
+cargo run --release --features accelerate --example market -- --holdout-days 120
+```
+
+It builds one sample per coin and hour (25 features such as recent
+returns, volume, buying pressure and funding, all relative to the other
+coins), then walks forward through time: train on the past, pick settings
+on the 60 days that follow, test once on the 60 days after that, move on.
+Four models are tested side by side: two fixed rules, ridge regression
+and a small network. Each is traded as a portfolio that buys the
+predicted winners and sells the predicted losers with equal risk on both
+sides, paying trading costs and funding. A full run takes 5 to 15
+minutes.
+
+| option | default | meaning |
+|---|---|---|
+| `--horizon` | 1 | bars a prediction is held |
+| `--delay` | 0 | bars between prediction and trade; 1 is a harsh check |
+| `--cost-bps` | 1.0 | cost per unit traded, in hundredths of a percent |
+| `--holdout-days` | 0 | most recent days kept out of everything |
+| `--train-days`, `--validation-days`, `--test-days` | 365, 60, 60 | fold layout |
+| `--rolling-days` | 0 | train only on this many latest days (0: all) |
+| `--hidden`, `--epochs`, `--ensemble` | 32,16 / 20 / 3 | network size, training length, random starts averaged |
+| `--symbols` | all | e.g. `BTCUSDT,ETHUSDT,SOLUSDT` |
+
+### 3. Read the result honestly
+
+The column that decides is **break-even**: what the strategy earns per
+unit traded before trading costs. Compare it with what a trade really
+costs you: about half the spread on a zero-fee venue (well under 1 bp for
+Bitcoin, several bp for small coins), 4.5 bp as a taker on Hyperliquid.
+
+Rules that keep you from fooling yourself:
+
+- The network has to beat ridge regression and the fixed rules. Often it
+  does not.
+- Every variant you try on the same history is another lottery ticket.
+  Work with `--holdout-days 120`, and run without it once when you think
+  you are done. That one number is the result.
+- `--delay 1` trades one bar late. An edge that vanishes there lives in
+  the first minutes after the close and needs faster data than hourly
+  candles to be tested properly.
+- Candle closes are last traded prices. Part of any "fade the last move"
+  profit is the bounce between buy and sell price, which cannot be
+  earned. A cost of at least half the spread removes it.
+
+The method is explained in the module documentation (`src/market/`).
 
 ## Development
 

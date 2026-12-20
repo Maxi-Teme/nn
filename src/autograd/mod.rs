@@ -31,11 +31,13 @@
 //!   is where the calculus lives.
 //! - `fused.rs`: whole layers (dense, layer norm, attention) as single
 //!   operations with hand-written backward rules, for speed.
+//! - `losses.rs`: squared error and Huber loss for regression.
 //! - [`check_gradients`] (in `gradcheck.rs`): compares autograd against
 //!   finite differences, the standard way to test a backward formula.
 
 mod fused;
 mod gradcheck;
+mod losses;
 mod ops;
 mod tensor;
 
