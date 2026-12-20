@@ -1,0 +1,41 @@
+# Perpetual futures on Binance that do not follow a crypto coin: stocks,
+# funds, commodities, currencies, and tokens pegged to gold. The universe
+# leaves them out by default (see `UniverseConfig::exclude`).
+#
+# Names are without the USDT at the end. Binance began listing these in
+# December 2025 and most of its 2026 listings are of this kind. The list
+# was put together by hand in December 2026 from the tickers in the
+# public archive; where a ticker was not recognised, a market that goes
+# quiet at the weekend was taken to be one of these. Add what is missing.
+
+# Metals, energy, currencies
+XAU XAG XPD XPT COPPER NATGAS CL BZ USDBRL USDEX PAXG XAUT
+
+# Funds: indices, sectors, countries, leveraged and inverse
+QQQ SPY IWM SMH SOXX SOXL SOXS TQQQ SQQQ UVXY TBT TMF TZA XBI XLE GDX
+SLX URNM IGV EWJ EWY EWT EWZ EWZS EIDO KORU KSTR KODEX200 BWET ARTY
+IBIT BITO MSTU TSLL NVDL AMDL MUU MVLL INTW SNXX STXX DRAM QNTX SKUU
+SKDD SKHY SHAZ CSOPSAMSUNG2L CSOPSKHYNIX2L AGPU LYTE RAM SECZ CYPH BOT
+
+# Stocks, United States and Europe
+AAPL ABBV ACN ADBE AKAM ALAB AMAT AMC AMD AMGN AMZN ANET APLD APP ARM
+ASML ASTS AVGO AXTI AAOI BABA BAC BE BMNR BNC BRKB BSP BX CAT CBRS CCJ
+CEG CIEN COHR COIN COST CRCL CRDO CRM CRML CRWD CRWV CSCO CVNA DDOG
+DELL DIS DJT DKNG EBAY EQT ETN FLEX FLNC FRHC FWDI GEV GLW GME GOOGL
+GPRO GS GTLB HD HIMS HOOD HPE HUT IBKR IBM INTC IONQ IREN JNJ JPM KLAC
+KO LITE LLY LRCX MARA MCD MDB MELI META MP MRK MRNA MRVL MSFT MSTR MU
+NBIS NET NFLX NIO NKE NOK NOW NVDA NVO OKLO ONDS ORCL OXY PANW PATH PDD
+PENG PFE PLTR PYPL QCOM RDDT RDW RIVN RKLB RUM SHOP SMCI SMR SNDK SNOW
+SNPS SOFI SPCX STM TEAM TEM TER TSLA TSM TTWO TWST TXN UBER UNH USAR V
+VKTX VRT VST WDC WMT XOM ZM ZS
+
+# Stocks, Asia
+BYD CXMT GIGADEV HANMI HK0625 HK0700 HK0992 HK1810 HK1888 HYUNDAI
+KUAISHOU LGELECTRONICS MEITUAN MINIMAX NAVER POPMART SAMSUNG SAMSUNGEM
+SKHYNIX SONY TENCENT UNITREE XIAOMI ZHIPU ZHONGJI
+
+# Companies not listed on a stock exchange
+OPENAI ANTHROPIC
+
+# Baskets of several coins or stocks, and a stablecoin
+BTCDOM DEFI FOOTBALL BLUEBIRD USDC

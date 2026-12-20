@@ -10,6 +10,16 @@
 //! `top` coins by traded value over the weeks before. A coin enters when
 //! it has become large and leaves when it fades, and a coin that later
 //! dies is traded, and lost on, for as long as it was large.
+//!
+//! # Not everything with a ticker is a coin
+//!
+//! Since December 2025 Binance also lists perpetual futures on stocks,
+//! funds, gold, oil and currencies, and by late 2026 they are a quarter
+//! of all its contracts. They rank high by traded value, but they are a
+//! different market: closed at the weekend, moving with company news,
+//! and far calmer than a coin, which gives them outsized positions in a
+//! portfolio that sizes by volatility. [`not_crypto`] lists them and
+//! [`UniverseConfig::new`] leaves them out.
 
 use std::fs;
 use std::io;
@@ -34,6 +44,22 @@ pub struct UniverseConfig {
     /// Bars between two rankings (default one day). In between the
     /// members stay the same.
     pub refresh: usize,
+    /// Tickers that are never picked, without the `USDT` at the end
+    /// (default [`not_crypto`]).
+    pub exclude: Vec<String>,
+}
+
+/// The perpetual futures on Binance that do not follow a crypto coin:
+/// stocks, funds, commodities, currencies and gold tokens. Tickers
+/// without the `USDT` at the end, from the hand-made list in
+/// `src/market/not_crypto.txt`.
+pub fn not_crypto() -> Vec<String> {
+    include_str!("not_crypto.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .flat_map(str::split_whitespace)
+        .map(str::to_owned)
+        .collect()
 }
 
 impl UniverseConfig {
@@ -42,7 +68,14 @@ impl UniverseConfig {
             top,
             window: 720,
             refresh: 24,
+            exclude: not_crypto(),
         }
+    }
+
+    /// Whether the coin with this file name (`XAUUSDT`) is left out.
+    pub fn excludes(&self, symbol: &str) -> bool {
+        let ticker = symbol.strip_suffix("USDT").unwrap_or(symbol);
+        self.exclude.iter().any(|name| name == ticker)
     }
 }
 
@@ -85,8 +118,8 @@ pub fn top_by_volume(
 /// Loads a folder with the candle files of many coins, most of which
 /// never mattered, without holding them all in memory.
 ///
-/// A first pass reads only the traded value of every coin and chooses
-/// the universe. A second pass loads the full candles and funding of the
+/// A first pass reads only the traded value of every coin that is not
+/// [excluded](UniverseConfig::exclude) and chooses the universe. A second pass loads the full candles and funding of the
 /// coins that were a member at least once. Returns their [`Panel`] and
 /// the membership table for it (`bars x coins`).
 pub fn load_universe(
@@ -94,7 +127,10 @@ pub fn load_universe(
     step_ms: i64,
     config: &UniverseConfig,
 ) -> io::Result<(Panel, Array2<bool>)> {
-    let names = candle_files(dir)?;
+    let names: Vec<String> = candle_files(dir)?
+        .into_iter()
+        .filter(|name| !config.excludes(name))
+        .collect();
     let read = |name: &str| -> io::Result<_> {
         parse_candles(&fs::read_to_string(dir.join(format!("{name}.csv")))?)
     };

@@ -9,7 +9,7 @@ use nn::market::metrics::{correlation, rank_correlation, ranks, wide};
 use nn::market::{
     Candles, CoinHistory, FeatureConfig, HOUR_MS, Panel, Regressor, Ridge,
     Scaler, TrainConfig, UniverseConfig, WalkForward, build_dataset,
-    build_dataset_for, format_time, load_universe, parse_candles,
+    build_dataset_for, format_time, load_universe, not_crypto, parse_candles,
     parse_funding, top_by_volume, train,
 };
 
@@ -209,6 +209,67 @@ fn features_do_not_see_the_future() {
     );
 }
 
+/// Which coins have a sample is part of "not seeing the future": a coin
+/// that stops trading tomorrow is still there today, with the same
+/// features, and so are the others. Only its target is missing.
+#[test]
+fn a_coin_about_to_stop_trading_keeps_its_samples() {
+    let config = FeatureConfig {
+        horizon: 3,
+        delay: 1,
+        long_window: 48,
+        short_window: 12,
+        ..FeatureConfig::default()
+    };
+    let panel = synthetic_panel(200, 6, 0.0, 7);
+    let before = build_dataset(&panel, &config);
+
+    // Coin 2 trades for the last time in bar `cut`.
+    let (cut, dying) = (150, 2);
+    let mut stopped = panel.clone();
+    for table in [
+        &mut stopped.open,
+        &mut stopped.high,
+        &mut stopped.low,
+        &mut stopped.close,
+        &mut stopped.quote_volume,
+        &mut stopped.taker_buy_quote,
+    ] {
+        table.slice_mut(s![cut + 1.., dying]).fill(f64::NAN);
+    }
+    let after = build_dataset(&stopped, &config);
+
+    // Up to the last trade nothing about the samples changes.
+    let rows = before.rows(&(0..cut + 1));
+    assert_eq!(rows, after.rows(&(0..cut + 1)));
+    assert_eq!(before.coin[rows.clone()], after.coin[rows.clone()]);
+    assert_eq!(
+        before.x.slice(s![rows.clone(), ..]),
+        after.x.slice(s![rows.clone(), ..]),
+    );
+    // The target needs the prices of bars t + 1 and t + 4. From bar
+    // `cut - 3` on the dying coin has none, and the others keep theirs,
+    // relative to each other.
+    for row in rows {
+        let (bar, coin) = (after.bar[row], after.coin[row]);
+        let expected = coin != dying || bar + 4 <= cut;
+        assert_eq!(after.has_target(row), expected, "bar {bar} coin {coin}");
+        assert_eq!(after.y[[row, 0]].is_finite(), expected);
+    }
+    let last = after.rows(&(cut..cut + 1));
+    assert_eq!(last.len(), 6);
+    assert_eq!(after.with_target(&last).len(), 5);
+    let sum: f64 = after
+        .with_target(&last)
+        .iter()
+        .map(|&row| after.relative_move[row])
+        .sum();
+    assert!(sum.abs() < 1e-12, "relative moves sum to {sum}");
+    // After its last trade the coin has no samples.
+    let gone = after.rows(&(cut + 1..200));
+    assert!(after.coin[gone].iter().all(|&coin| coin != dying));
+}
+
 #[test]
 fn dataset_is_relative_and_sorted() {
     let panel = synthetic_panel(400, 6, 0.0, 3);
@@ -216,7 +277,7 @@ fn dataset_is_relative_and_sorted() {
     assert!(!dataset.is_empty());
     assert_eq!(dataset.n_features(), dataset.feature_names.len());
     assert!(dataset.bar.is_sorted());
-    assert!(dataset.x.iter().chain(&dataset.y).all(|v| v.is_finite()));
+    assert!(dataset.x.iter().all(|v| v.is_finite()));
 
     // Within a bar the relative moves of all coins cancel.
     let bars = dataset.bar_range();
@@ -225,9 +286,17 @@ fn dataset_is_relative_and_sorted() {
     let sum: f64 = dataset.relative_move[rows].iter().sum();
     assert!(sum.abs() < 1e-12, "relative moves sum to {sum}");
 
-    // No samples before a full long window, or too close to the end.
+    // No samples before a full long window. The last bar has samples
+    // (there is something to predict) but no targets (nothing is known
+    // about what came next).
     assert!(bars.start >= 168);
-    assert!(bars.end < 400);
+    assert_eq!(bars.end, 400);
+    let last = dataset.rows(&(399..400));
+    assert_eq!(last.len(), 6);
+    assert!(dataset.with_target(&last).is_empty());
+    let all = dataset.with_target(&(0..dataset.len()));
+    assert_eq!(all.len(), dataset.len() - 6);
+    assert!(all.iter().all(|&row| dataset.y[[row, 0]].is_finite()));
 }
 
 #[test]
@@ -255,6 +324,7 @@ fn universe_ranks_by_past_volume_only() {
         top: 2,
         window: 10,
         refresh: 5,
+        exclude: Vec::new(),
     };
     let volume = volumes_with_a_newcomer();
     let member = top_by_volume(&volume, &config);
@@ -325,8 +395,10 @@ fn universe_loader_skips_coins_that_never_mattered() {
     std::fs::create_dir_all(&dir).unwrap();
     // BIG and MID trade from bar 0, TINY never matters, LATE starts at
     // bar 20.
+    // GOLDUSDT trades more than all of them but is not a coin.
     let coins = [("BIG", 0, 30.0), ("LATE", 20, 20.0), ("MID", 0, 10.0)];
-    for (name, first, volume) in coins.iter().chain(&[("TINY", 0, 1.0)]) {
+    let others = [("TINY", 0, 1.0), ("GOLDUSDT", 0, 99.0)];
+    for (name, first, volume) in coins.iter().chain(&others) {
         let mut text = String::from("open_time_ms,o,h,l,c,v,qv,n,tb\n");
         for bar in *first..60 {
             let time = 1_700_000_000_000 + bar as i64 * HOUR_MS;
@@ -344,9 +416,17 @@ fn universe_loader_skips_coins_that_never_mattered() {
         top: 2,
         window: 5,
         refresh: 5,
+        exclude: vec!["GOLD".to_owned()],
     };
+    assert!(config.excludes("GOLDUSDT") && !config.excludes("BIG"));
     let (panel, member) = load_universe(&dir, HOUR_MS, &config).unwrap();
+    let with_gold = UniverseConfig {
+        exclude: Vec::new(),
+        ..config.clone()
+    };
+    let (unfiltered, _) = load_universe(&dir, HOUR_MS, &with_gold).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
+    assert!(unfiltered.symbols.contains(&"GOLDUSDT".to_owned()));
 
     assert_eq!(panel.symbols, ["BIG", "LATE", "MID"]);
     assert_eq!(member.dim(), (60, 3));
@@ -443,6 +523,24 @@ fn regressor_starts_at_zero_and_learns_an_interaction() {
     let ridge = correlation(&linear.predict(&x_validation).to_vec(), &targets);
     assert!(network > 0.8, "network correlation {network}");
     assert!(ridge.abs() < 0.2, "ridge correlation {ridge}");
+}
+
+/// The built-in list of perps that are not coins.
+#[test]
+fn stocks_and_metals_are_not_crypto() {
+    let config = UniverseConfig::new(30);
+    assert_eq!(config.exclude, not_crypto());
+    for name in ["XAUUSDT", "TSLAUSDT", "QQQUSDT", "SKHYNIXUSDT", "PAXGUSDT"] {
+        assert!(config.excludes(name), "{name} should be left out");
+    }
+    for name in ["BTCUSDT", "ETHUSDT", "1000PEPEUSDT", "HYPEUSDT", "LUNAUSDT"] {
+        assert!(!config.excludes(name), "{name} should stay");
+    }
+    let mut names = not_crypto();
+    let listed = names.len();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), listed, "a ticker is listed twice");
 }
 
 // ------------------------------------------------------- walk forward
@@ -556,6 +654,14 @@ fn backtest_counts_price_funding_and_costs() {
     assert!(close_to(&result.funding, &[-0.005, 0.0]));
     // Open 1, flip 2, plus 1 for closing at the end.
     assert!(close_to(&result.turnover, &[1.0, 3.0]));
+    // Bar 0 -> 1: the average coin rose 5%. A beat it by 5% and was
+    // bought, B fell 5% behind and was sold: both sides earned 0.025.
+    // Bar 1 -> 2: the average coin fell 5%, and both sides were wrong.
+    assert!(close_to(&result.long_picks, &[0.025, -0.025]));
+    assert!(close_to(&result.short_picks, &[0.025, -0.025]));
+    // A was held long, then short; B the other way round.
+    assert!(close_to(&result.coin_position, &[0.0, 0.0]));
+    assert!(close_to(&result.coin_exposure, &[1.0, 1.0]));
 
     // 10 bp on 4 units traded is 0.004 in total.
     let net: f64 = result.net(10.0).iter().sum();
@@ -595,6 +701,69 @@ fn backtest_counts_price_funding_and_costs() {
     );
     assert!((slow.turnover[0] - 0.5).abs() < 1e-12);
     assert!((slow.price[0] - 0.025).abs() < 1e-12);
+}
+
+/// A coin that stops trading is held until its last price, and what it
+/// did in its last bar counts. A backtest that only holds coins it knows
+/// will still be there tomorrow sidesteps every collapse.
+#[test]
+fn backtest_holds_a_coin_until_it_stops_trading() {
+    let table = |rows: [[f64; 3]; 4]| {
+        Array2::from_shape_vec((4, 3), rows.concat()).unwrap()
+    };
+    // C halves in bar 1 and has no price after that.
+    let nan = f64::NAN;
+    let close = table([
+        [100.0, 100.0, 100.0],
+        [100.0, 100.0, 50.0],
+        [100.0, 100.0, nan],
+        [100.0, 100.0, nan],
+    ]);
+    let panel = Panel {
+        symbols: vec!["A".into(), "B".into(), "C".into()],
+        start_ms: 0,
+        step_ms: HOUR_MS,
+        open: close.clone(),
+        high: close.clone(),
+        low: close.clone(),
+        close,
+        quote_volume: Array2::ones((4, 3)),
+        taker_buy_quote: Array2::ones((4, 3)),
+        funding: Array2::zeros((4, 3)),
+        last_funding: Array2::zeros((4, 3)),
+    };
+    let sigma = Array2::from_elem((4, 3), 0.01);
+    // The model likes C: weights -0.25, -0.25, +0.5. It keeps saying so
+    // in bar 1, when C has its last price.
+    let predictions =
+        Array2::from_shape_fn(
+            (4, 3),
+            |(_, coin)| {
+                if coin == 2 { 1.0 } else { -0.5 }
+            },
+        );
+    let config = BacktestConfig {
+        horizon: 2,
+        ..BacktestConfig::default()
+    };
+    let result = backtest::run(&panel, &sigma, &predictions, 0..4, &config);
+    // With a horizon of 2 the first bar holds half the target book:
+    // +0.25 of C, which halves. Then C is held at its last price (no
+    // further change), and is gone from bar 2 on.
+    assert_eq!(result.bar, [1, 2, 3]);
+    assert!((result.price[0] - (-0.125)).abs() < 1e-12);
+    assert_eq!(result.price[1..], [0.0, 0.0]);
+    assert!((result.coin_profit[2] - (-0.125)).abs() < 1e-12);
+    // C: bought 0.25, bought 0.25 more, all 0.5 settled at once when the
+    // price is gone (not half of it, as the horizon alone would do).
+    assert!((result.coin_turnover[2] - 1.0).abs() < 1e-12);
+    assert!((result.coin_exposure[2] - 0.75).abs() < 1e-12);
+    // A and B: -0.125 each, then -0.25 each. Without C, A and B are
+    // equal and there is nothing to rank: their targets are 0, and the
+    // book of bar 2 is the average of (-0.25, -0.25) and (0, 0).
+    assert!((result.turnover[0] - 0.5).abs() < 1e-12);
+    assert!((result.turnover[1] - 0.5).abs() < 1e-12);
+    assert!((result.turnover[2] - (0.5 + 0.25 + 0.25)).abs() < 1e-12);
 }
 
 /// End to end on a synthetic market with a planted effect: the models

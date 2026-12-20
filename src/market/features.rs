@@ -32,6 +32,14 @@
 //! Every feature of bar `t` uses candles up to and including bar `t`
 //! only. The test `features_do_not_see_the_future` changes later candles
 //! and checks that nothing moves.
+//!
+//! That includes *which* coins have a sample. A coin gets one whenever
+//! its features are complete, also in its last hours before it stops
+//! trading, when the target cannot be computed any more. Such samples
+//! have no target (`NaN`) and are left out of training, but a model
+//! still has to predict for them and a backtest still has to hold the
+//! coin. Dropping them would quietly step out of every dying coin one
+//! holding period before the end, which no trader can do.
 
 use std::f64::consts::TAU;
 use std::ops::Range;
@@ -56,8 +64,9 @@ pub struct FeatureConfig {
     pub long_window: usize,
     /// Bars of the short window (default one day of hours).
     pub short_window: usize,
-    /// A bar is used only if at least this many coins have a full sample:
-    /// "relative to the other coins" means little with two coins.
+    /// A bar is used only if at least this many coins have features, and
+    /// has targets only if at least this many coins have one: "relative
+    /// to the other coins" means little with two coins.
     pub min_coins: usize,
 }
 
@@ -118,7 +127,8 @@ const MARKET_FEATURES: [&str; 10] = [
     "weekday_cos",
 ];
 
-/// Training samples, sorted by bar and then by coin.
+/// Samples, sorted by bar and then by coin. A sample without a target
+/// (see [`Dataset::has_target`]) is one to predict for, not to train on.
 #[derive(Debug, Clone)]
 pub struct Dataset {
     pub feature_names: Vec<String>,
@@ -126,13 +136,14 @@ pub struct Dataset {
     pub x: Array2<Float>,
     /// `samples x 1`: the forward move (return over the horizon divided
     /// by the coin's volatility) minus the average forward move of the
-    /// bar's coins, clipped to ±[`CLIP`].
+    /// bar's coins, clipped to ±[`CLIP`]. `NaN` where the coin has no
+    /// price at the start or the end of the holding period.
     pub y: Array2<Float>,
     /// Bar of each sample.
     pub bar: Vec<usize>,
     /// Coin (column of the panel) of each sample.
     pub coin: Vec<usize>,
-    /// The target of each sample before clipping.
+    /// The target of each sample before clipping (`NaN` if it has none).
     pub relative_move: Vec<f64>,
     /// `bars x coins`: the volatility per bar of every coin as estimated
     /// at that bar, `NaN` where there is not enough history.
@@ -157,6 +168,18 @@ impl Dataset {
         let start = self.bar.partition_point(|&b| b < bars.start);
         let end = self.bar.partition_point(|&b| b < bars.end);
         start..end
+    }
+
+    /// Whether the sample has a target, that is, whether what the coin
+    /// did next is known.
+    pub fn has_target(&self, row: usize) -> bool {
+        self.relative_move[row].is_finite()
+    }
+
+    /// Those of the sample rows `rows` that have a target: the ones a
+    /// model can be fitted to or scored on.
+    pub fn with_target(&self, rows: &Range<usize>) -> Vec<usize> {
+        rows.clone().filter(|&row| self.has_target(row)).collect()
     }
 
     /// The first and one-past-the-last bar that have samples.
@@ -413,45 +436,53 @@ pub fn build_dataset_for(
     let exit_offset = config.delay + config.horizon;
     let horizon_scale = (config.horizon as f64).sqrt();
 
-    for t in 0..bars.saturating_sub(exit_offset) {
-        // Coins with complete features and a complete target.
-        let mut valid = Vec::new();
-        let mut forward = Vec::new();
-        for (coin, rows) in per_coin.iter().enumerate() {
-            let enter = panel.close[[t + enter_offset, coin]];
-            let exit = panel.close[[t + exit_offset, coin]];
-            let ready =
-                rows.get(t).is_some() && enter.is_finite() && exit.is_finite();
-            if ready {
-                valid.push(coin);
-                // The forward return in typical moves of this coin.
-                let typical = sigma[[t, coin]] * horizon_scale;
-                forward.push((exit / enter).ln() / typical);
-            }
-        }
-        if valid.len() < config.min_coins.max(2) {
+    for t in 0..bars {
+        // Every coin with complete features takes part, whether or not
+        // it still has a price later: who drops out is not known yet.
+        let present: Vec<usize> = (0..coins)
+            .filter(|&coin| per_coin[coin].get(t).is_some())
+            .collect();
+        if present.len() < config.min_coins.max(2) {
             continue;
         }
-        let n = valid.len() as f64;
+        let n = present.len() as f64;
         let row_of = |coin: usize| {
-            per_coin[coin].get(t).expect("valid coins have a row")
+            per_coin[coin].get(t).expect("present coins have a row")
         };
+
+        // The forward return in typical moves of the coin, for the coins
+        // that have a price at both ends of the holding period.
+        let forward: Vec<Option<f64>> = present
+            .iter()
+            .map(|&coin| {
+                if t + exit_offset >= bars {
+                    return None;
+                }
+                let enter = panel.close[[t + enter_offset, coin]];
+                let exit = panel.close[[t + exit_offset, coin]];
+                let typical = sigma[[t, coin]] * horizon_scale;
+                (enter.is_finite() && exit.is_finite())
+                    .then(|| (exit / enter).ln() / typical)
+            })
+            .collect();
+        let known: Vec<f64> = forward.iter().flatten().copied().collect();
+        // "Better than the other coins" needs other coins.
+        let mean_forward = (known.len() >= config.min_coins.max(2))
+            .then(|| known.iter().sum::<f64>() / known.len() as f64);
 
         // Averages over coins, per feature.
         let mut mean = [0.0; COIN_FEATURES.len()];
-        for &coin in &valid {
+        for &coin in &present {
             for (m, v) in mean.iter_mut().zip(row_of(coin)) {
                 *m += v / n;
             }
         }
-        let dispersion = (valid
+        let dispersion = (present
             .iter()
             .map(|&coin| (row_of(coin)[RET_SHORT] - mean[RET_SHORT]).powi(2))
             .sum::<f64>()
             / n)
             .sqrt();
-        let mean_forward = forward.iter().sum::<f64>() / n;
-
         // The clock at the moment of the decision: the close of bar `t`.
         let decision_ms = panel.open_time_ms(t + 1);
         let hours = decision_ms as f64 / HOUR_MS as f64;
@@ -471,13 +502,16 @@ pub fn build_dataset_for(
             weekday_angle.cos(),
         ];
 
-        for (&coin, &fwd) in valid.iter().zip(&forward) {
+        for (&coin, fwd) in present.iter().zip(&forward) {
             let row = row_of(coin);
             for (value, m) in row.iter().zip(&mean) {
                 x.push((value - m).clamp(-CLIP, CLIP) as Float);
             }
             x.extend(market.iter().map(|&v| v.clamp(-CLIP, CLIP) as Float));
-            let relative = fwd - mean_forward;
+            let relative = match (fwd, mean_forward) {
+                (Some(fwd), Some(mean)) => fwd - mean,
+                _ => f64::NAN,
+            };
             y.push(relative.clamp(-CLIP, CLIP) as Float);
             bar.push(t);
             coin_of.push(coin);

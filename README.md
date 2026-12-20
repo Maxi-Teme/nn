@@ -345,6 +345,7 @@ minutes.
 | `--hidden`, `--epochs`, `--ensemble` | 32,16 / 20 / 3 | network size, training length, random starts averaged |
 | `--symbols` | all | e.g. `BTCUSDT,ETHUSDT,SOLUSDT` |
 | `--universe` | 0 | trade only the N most traded coins as of each day (0: every coin in the folder) |
+| `--exclude` | tradfi | with `--universe`: tickers never picked. `tradfi` is the built-in list of perps on stocks, funds, metals and currencies; `none` keeps everything; `tradfi,FOO,BAR` adds to the list |
 
 ### 3. Read the result honestly
 
@@ -359,10 +360,16 @@ toward its new target per bar (all the way, or a half, a quarter, a
 tenth, a twentieth). Trading less gives up some profit and saves far
 more in costs, so the second table is the one to judge by.
 
-Two more tables show where the profit comes from: by year (an edge
-that shrinks every year is being competed away) and by how heavily a
-coin trades (only profit in heavily traded coins, where spreads are
-narrow, can actually be collected).
+More tables show where the profit comes from:
+
+- **By year.** An edge that shrinks every year is being competed away.
+- **By source.** Coins bought that beat the average coin, coins sold
+  short that fell behind it, the market as a whole, funding, costs.
+  Profit that sits only in short positions is the hardest to collect.
+- **By coin.** The ten coins that earned and the ten that lost the most.
+  A result carried by three coins is three lucky trades, not a method.
+- **By liquidity.** Only profit in heavily traded coins, where spreads
+  are narrow, can actually be collected.
 
 ### 4. Include the coins that died
 
@@ -383,6 +390,21 @@ That is about 930 coins, 45 000 small files and 2 GB, 20 to 60 minutes
 are not fetched again. `--universe 30` trades the 30 most traded coins
 of the last 30 days (`--universe-days`), ranked daily; only coins that
 were ever picked are loaded.
+
+Two things this test is careful about:
+
+- **A coin is held until it stops trading.** The models predict for
+  every coin that has a price now, whether or not it still has one a day
+  later, and the backtest settles a vanished coin at its last price.
+  Leaving out the samples whose outcome is unknown sounds harmless and
+  is not: it steps out of every collapsing coin a day before the end.
+- **Stocks are not coins.** A quarter of the perpetuals Binance lists
+  by late 2026 follow stocks, funds, gold, oil or currencies. They rank
+  high by volume but sleep at the weekend, and the calm ones (gold,
+  index funds) get outsized positions in a book sized by volatility.
+  `src/market/not_crypto.txt` lists them (put together by hand, so
+  check the "By coin" table for strangers) and they are left out unless
+  you pass `--exclude none`.
 
 Rules that keep you from fooling yourself:
 

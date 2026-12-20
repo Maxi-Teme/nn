@@ -24,7 +24,9 @@
 //! ```
 //!
 //! The last line needs `download_market_data.py --symbols all` and trades
-//! the 30 most traded coins as of each day, dead coins included.
+//! the 30 most traded coins as of each day, dead coins included. Perps
+//! on stocks, funds, gold and the like are left out; `--exclude none`
+//! keeps them, `--exclude tradfi,FOO,BAR` leaves out more.
 //!
 //! `--holdout-days` leaves the most recent days out of everything. Use it
 //! while you try ideas, and run without it once at the very end.
@@ -35,14 +37,14 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use common::Args;
-use ndarray::{Array2, s};
+use ndarray::{Array2, Axis, s};
 use nn::Float;
 use nn::market::backtest::{self, Backtest, BacktestConfig};
 use nn::market::metrics::{correlation, wide};
 use nn::market::{
     FeatureConfig, HOUR_MS, Panel, RET_1, RET_SHORT, Regressor, Ridge, Scaler,
     TrainConfig, UniverseConfig, WalkForward, build_dataset_for, candle_files,
-    load_universe, train,
+    load_universe, not_crypto, train,
 };
 
 /// Ridge penalties tried per fold; the validation block picks one.
@@ -62,6 +64,7 @@ fn main() {
     let symbols = args.get_opt("symbols");
     let universe: usize = args.get("universe", 0);
     let universe_days: usize = args.get("universe-days", 30);
+    let exclude: String = args.get("exclude", "tradfi".to_owned());
     let horizon: usize = args.get("horizon", 1);
     let delay: usize = args.get("delay", 0);
     let cost_bps: f64 = args.get("cost-bps", 1.0);
@@ -109,19 +112,35 @@ fn main() {
     // the N most traded over the days before. Only coins that were ever
     // picked are loaded.
     let (panel, member) = if universe > 0 {
+        // `--exclude`: tickers that are never picked. `tradfi` stands
+        // for the built-in list of perps that do not follow a coin.
+        let exclude: Vec<String> = exclude
+            .split(',')
+            .map(|name| name.trim().to_uppercase())
+            .flat_map(|name| match name.as_str() {
+                "" | "NONE" => Vec::new(),
+                "TRADFI" => not_crypto(),
+                _ => vec![name.trim_end_matches("USDT").to_owned()],
+            })
+            .collect();
         let config = UniverseConfig {
             top: universe,
             window: universe_days * per_day,
             refresh: per_day,
+            exclude,
         };
-        let files = candle_files(&dir).map_or(0, |names| names.len());
+        let files = candle_files(&dir).unwrap_or_default();
+        let left_out =
+            files.iter().filter(|name| config.excludes(name)).count();
         let (panel, member) = load_universe(&dir, step_ms, &config)
             .unwrap_or_else(|error| fail(error));
         println!(
             "universe: the {universe} most traded coins of the last \
-             {universe_days} days, picked daily; {} of {files} coins were \
-             ever picked",
+             {universe_days} days, picked daily; {} of {} coins were ever \
+             picked ({left_out} left out: perps on stocks, funds, metals \
+             and the like, or named with --exclude)",
             panel.n_coins(),
+            files.len() - left_out,
         );
         (panel, Some(member))
     } else {
@@ -153,10 +172,13 @@ fn main() {
         bars.start = bars.start.max(bars.end.saturating_sub(days * per_day));
     }
     println!(
-        "{} samples with {} features; horizon {horizon} bar(s), delay \
-         {delay}; using {} .. {}{}",
+        "{} samples with {} features, {} of them without a target (the \
+         coin stopped trading\nor the data ends before the holding \
+         period is over; predicted and traded, not trained on)\nhorizon {horizon} bar(s), \
+         delay {delay}; using {} .. {}{}",
         dataset.len(),
         dataset.n_features(),
+        dataset.len() - dataset.with_target(&(0..dataset.len())).len(),
         panel.date(bars.start),
         panel.date(bars.end - 1),
         if holdout_days > 0 {
@@ -232,20 +254,33 @@ fn main() {
         let rows = |bars| dataset.rows(bars);
         let (train_rows, validation_rows, test_rows) =
             (rows(&fold.train), rows(&fold.validation), rows(&fold.test));
-        let part = |rows: &std::ops::Range<usize>| {
-            (
-                dataset.x.slice(s![rows.clone(), ..]).to_owned(),
-                dataset.y.slice(s![rows.clone(), ..]).to_owned(),
-            )
+        // Fit and score on the rows that have a target; predict for
+        // all rows, also for coins about to stop trading.
+        let fit_rows = dataset.with_target(&train_rows);
+        let x_train = dataset.x.select(Axis(0), &fit_rows);
+        let y_train = dataset.y.select(Axis(0), &fit_rows);
+        let x_validation =
+            dataset.x.slice(s![validation_rows.clone(), ..]).to_owned();
+        let x_test = dataset.x.slice(s![test_rows.clone(), ..]).to_owned();
+        // Positions within the validation block of the rows to score on.
+        let scored: Vec<usize> = dataset
+            .with_target(&validation_rows)
+            .iter()
+            .map(|row| row - validation_rows.start)
+            .collect();
+        let y_validation = dataset
+            .y
+            .slice(s![validation_rows.clone(), ..])
+            .select(Axis(0), &scored);
+        let pick = |values: &[f64]| -> Vec<f64> {
+            scored.iter().map(|&i| values[i]).collect()
         };
-        let (x_train, y_train) = part(&train_rows);
-        let (x_validation, y_validation) = part(&validation_rows);
-        let (x_test, _) = part(&test_rows);
 
         // Scale with numbers from the training rows only.
         let scaler = Scaler::fit(&x_train);
         let x_train = scaler.transform(&x_train);
         let x_validation_scaled = scaler.transform(&x_validation);
+        let x_validation_scored = x_validation_scaled.select(Axis(0), &scored);
         let x_test_scaled = scaler.transform(&x_test);
         let validation_targets = to_f64(&y_validation);
 
@@ -254,7 +289,7 @@ fn main() {
             .iter()
             .map(|&lambda| {
                 let ridge = Ridge::fit(&x_train, &y_train, lambda);
-                let predicted = ridge.predict(&x_validation_scaled).to_vec();
+                let predicted = ridge.predict(&x_validation_scored).to_vec();
                 let score = correlation(&predicted, &validation_targets);
                 (ridge, lambda, if score.is_nan() { -1.0 } else { score })
             })
@@ -272,7 +307,7 @@ fn main() {
                 &mut model,
                 &x_train,
                 &y_train,
-                &x_validation_scaled,
+                &x_validation_scored,
                 &y_validation,
                 &config,
             );
@@ -292,7 +327,7 @@ fn main() {
             );
         }
         let network_score =
-            correlation(&network_validation, &validation_targets);
+            correlation(&pick(&network_validation), &validation_targets);
 
         let ridge_test = ridge.predict(&x_test_scaled).to_vec();
         for (i, row) in test_rows.clone().enumerate() {
@@ -430,7 +465,15 @@ fn main() {
         let name = format!("{}, tuned", models[model]);
         if tuned[model].turnover.iter().sum::<f64>() > 0.0 {
             print_by_year(&name, &tuned[model], cost_bps, &panel);
-            print_by_liquidity(&name, &tuned[model], &panel, tested.clone());
+            print_by_source(&name, &tuned[model], cost_bps, &panel);
+            print_by_coin(&name, &tuned[model], &panel);
+            print_by_liquidity(
+                &name,
+                &tuned[model],
+                &panel,
+                member.as_ref(),
+                tested.clone(),
+            );
         }
     }
 
@@ -453,6 +496,9 @@ fn main() {
          of a percent of\n  the money in positions. IC and profit can \
          disagree: IC counts every bar the\n  same, profit is dominated \
          by the bars with big moves.\n\
+         - Where the profit comes from: the average coin is the plain \
+         average of the coins\n  ranked at that bar. Positions are sized \
+         by risk, not by USDT, so a small rest\n  moves with the market.\n\
          - By liquidity: profit and turnover are each group's share of \
          the total.\n\
          - break-even: profit before costs per unit traded. It must \
@@ -520,23 +566,121 @@ fn print_by_year(name: &str, result: &Backtest, cost_bps: f64, panel: &Panel) {
     }
 }
 
-/// The coins in three groups by traded volume. Heavily traded coins have
-/// the narrowest spreads, so profit that sits there is the profit that
-/// can actually be collected.
+/// Splits the profit by where it came from. A long-short book earns in
+/// two ways that say different things: by buying coins that then beat
+/// the average coin, and by selling coins that then fall behind it.
+/// Profit that sits only on the short side of small coins is the kind
+/// that is hardest to collect: shorts get crowded, funding turns against
+/// them, and a coin that doubles in an hour costs more than was at stake.
+fn print_by_source(
+    name: &str,
+    result: &Backtest,
+    cost_bps: f64,
+    panel: &Panel,
+) {
+    let per_year = |series: &[f64]| {
+        100.0 * series.iter().sum::<f64>() / series.len().max(1) as f64
+            * panel.bars_per_year()
+    };
+    let long = per_year(&result.long_picks);
+    let short = per_year(&result.short_picks);
+    let price = per_year(&result.price);
+    let funding = per_year(&result.funding);
+    let costs = -cost_bps * 1e-4 * per_year(&result.turnover);
+    println!(
+        "\nWhere the profit comes from ({name}), in % per year of the money \
+         in positions"
+    );
+    let line = |what: &str, value: f64| println!("  {what:<52} {value:>+7.1}%");
+    line("coins bought, by beating the average coin", long);
+    line(
+        "coins sold short, by falling behind the average coin",
+        short,
+    );
+    line("the market as a whole moving", price - long - short);
+    line("funding", funding);
+    line("trading costs", costs);
+    line("total", price + funding + costs);
+}
+
+/// The coins that earned and lost the most. A result carried by three
+/// coins is three lucky trades, not a method.
+fn print_by_coin(name: &str, result: &Backtest, panel: &Panel) {
+    let bars = result.price.len().max(1) as f64;
+    let total: f64 = result.coin_profit.iter().sum();
+    let book: f64 = result.coin_exposure.iter().sum();
+    let mut coins: Vec<usize> = (0..result.coin_profit.len())
+        .filter(|&coin| result.coin_exposure[coin] > 0.0)
+        .collect();
+    coins.sort_by(|&a, &b| {
+        result.coin_profit[b].total_cmp(&result.coin_profit[a])
+    });
+    const SHOWN: usize = 10;
+    println!(
+        "\nBy coin ({name}): the {SHOWN} that earned and the {SHOWN} that \
+         lost the most, before trading costs"
+    );
+    println!(
+        "{:<14} {:>9} {:>9} {:>9}  {:<10}",
+        "coin", "% / year", "of profit", "of book", "held"
+    );
+    let print = |coin: usize| {
+        let (profit, exposure) =
+            (result.coin_profit[coin], result.coin_exposure[coin]);
+        let long = (1.0 + result.coin_position[coin] / exposure) / 2.0;
+        let held = if long >= 0.5 {
+            format!("{:.0}% long", 100.0 * long)
+        } else {
+            format!("{:.0}% short", 100.0 * (1.0 - long))
+        };
+        println!(
+            "{:<14} {:>+9.2} {:>8.0}% {:>8.1}%  {held}",
+            panel.symbols[coin].trim_end_matches("USDT"),
+            100.0 * profit / bars * panel.bars_per_year(),
+            100.0 * profit / total,
+            100.0 * exposure / book,
+        );
+    };
+    let top = coins.len().min(SHOWN);
+    coins[..top].iter().for_each(|&coin| print(coin));
+    if coins.len() > 2 * SHOWN {
+        println!("  ...");
+    }
+    let rest = coins.len().saturating_sub(SHOWN).max(top);
+    coins[rest..].iter().for_each(|&coin| print(coin));
+    let best: f64 = coins[..top]
+        .iter()
+        .map(|&coin| result.coin_profit[coin])
+        .sum();
+    println!(
+        "{} coins were held. The {top} best made {:.0}% of the profit. \
+         'of book' is the coin's share of\nall positions over the whole \
+         test, 'held' the direction it was mostly held in.",
+        coins.len(),
+        100.0 * best / total,
+    );
+}
+
+/// The coins in three groups by traded volume, cut so that the strategy
+/// did a third of its trading in each. Heavily traded coins have the
+/// narrowest spreads, so profit that sits there is the profit that can
+/// actually be collected.
 fn print_by_liquidity(
     name: &str,
     result: &Backtest,
     panel: &Panel,
+    member: Option<&Array2<bool>>,
     bars: std::ops::Range<usize>,
 ) {
-    // Mean traded value per bar of every coin over the tested bars.
+    // Mean traded value per bar of every coin, over the tested bars at
+    // which it was in the universe.
     let mut coins: Vec<(usize, f64)> = (0..panel.n_coins())
+        .filter(|&coin| result.coin_turnover[coin] > 0.0)
         .map(|coin| {
-            let traded: Vec<f64> = panel
-                .quote_volume
-                .slice(s![bars.clone(), coin])
-                .iter()
-                .copied()
+            let traded: Vec<f64> = bars
+                .clone()
+                .filter(|&bar| member.is_none_or(|m| m[[bar, coin]]))
+                .map(|bar| panel.quote_volume[[bar, coin]])
                 .filter(|v| v.is_finite())
                 .collect();
             let mean = traded.iter().sum::<f64>() / traded.len().max(1) as f64;
@@ -545,18 +689,33 @@ fn print_by_liquidity(
         .collect();
     coins.sort_by(|a, b| b.1.total_cmp(&a.1));
     let total: f64 = result.coin_profit.iter().sum();
+    let turnover: f64 = result.coin_turnover.iter().sum();
+
+    // Walk down the list and start a new group whenever a third of the
+    // strategy's trading is used up.
+    let mut groups: [Vec<(usize, f64)>; 3] = Default::default();
+    let mut done = 0.0;
+    for &(coin, volume) in &coins {
+        let middle = done + result.coin_turnover[coin] / 2.0;
+        let group = ((3.0 * middle / turnover) as usize).min(2);
+        groups[group].push((coin, volume));
+        done += result.coin_turnover[coin];
+    }
 
     println!(
-        "\nBy liquidity ({name}): coins sorted by traded value per bar, in \
-         thirds"
+        "\nBy liquidity ({name}): coins sorted by traded value per bar \
+         while they were traded,\nin three groups with a third of the \
+         strategy's trading each"
     );
     println!(
-        "{:<13} {:>12} {:>9} {:>9} {:>10}  coins",
-        "group", "traded/bar", "profit", "turnover", "break-even",
+        "{:<13} {:>6} {:>12} {:>9} {:>9} {:>10}  first coins",
+        "group", "coins", "traded/bar", "profit", "turnover", "break-even",
     );
-    let third = coins.len().div_ceil(3).max(1);
     let labels = ["most traded", "middle", "least traded"];
-    for (group, label) in coins.chunks(third).zip(labels) {
+    for (group, label) in groups.iter().zip(labels) {
+        if group.is_empty() {
+            continue;
+        }
         let sum = |values: &[f64]| -> f64 {
             group.iter().map(|&(coin, _)| values[coin]).sum()
         };
@@ -564,23 +723,19 @@ fn print_by_liquidity(
             (sum(&result.coin_profit), sum(&result.coin_turnover));
         let volume =
             group.iter().map(|&(_, v)| v).sum::<f64>() / group.len() as f64;
-        const SHOWN: usize = 12;
-        let mut names: Vec<String> = group
+        const SHOWN: usize = 8;
+        let names: Vec<&str> = group
             .iter()
             .take(SHOWN)
-            .map(|&(coin, _)| {
-                panel.symbols[coin].trim_end_matches("USDT").to_owned()
-            })
+            .map(|&(coin, _)| panel.symbols[coin].trim_end_matches("USDT"))
             .collect();
-        if group.len() > SHOWN {
-            names.push(format!("and {} more", group.len() - SHOWN));
-        }
         println!(
-            "{:<13} {:>10.1} M {:>8.0}% {:>8.0}% {:>7.2} bp  {}",
+            "{:<13} {:>6} {:>10.1} M {:>8.0}% {:>8.0}% {:>7.2} bp  {}",
             label,
+            group.len(),
             volume / 1e6,
             100.0 * profit / total,
-            100.0 * traded / result.coin_turnover.iter().sum::<f64>(),
+            100.0 * traded / turnover,
             profit / traded * 1e4,
             names.join(" "),
         );

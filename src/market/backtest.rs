@@ -100,6 +100,20 @@ pub struct Backtest {
     pub coin_profit: Vec<f64>,
     /// Amount traded in each coin over the whole run.
     pub coin_turnover: Vec<f64>,
+    /// The position in each coin summed over the bars: positive for a
+    /// coin that was mostly bought, negative for one mostly sold short.
+    pub coin_position: Vec<f64>,
+    /// The size of the position in each coin, whichever its direction,
+    /// summed over the bars.
+    pub coin_exposure: Vec<f64>,
+    /// The part of `price` per bar that the bought coins earned by doing
+    /// better than the average coin of that bar.
+    pub long_picks: Vec<f64>,
+    /// The same for the coins sold short: what they earned by doing
+    /// worse than the average coin. What is left of `price` after both
+    /// is the market itself moving while the book was not exactly
+    /// balanced in USDT.
+    pub short_picks: Vec<f64>,
 }
 
 /// The portfolio a row of predictions asks for:
@@ -155,6 +169,8 @@ pub fn run(
     let mut result = Backtest {
         coin_profit: vec![0.0; coins],
         coin_turnover: vec![0.0; coins],
+        coin_position: vec![0.0; coins],
+        coin_exposure: vec![0.0; coins],
         ..Backtest::default()
     };
     let mut weights = vec![0.0; coins];
@@ -168,13 +184,14 @@ pub fn run(
             break;
         }
 
-        // A coin can be traded if it has a price now and at the end of
-        // the bar it is held over.
+        // A coin can be traded if it has a price now. Whether it will
+        // have one at the end of the bar is not known yet: a coin that
+        // stops trading is bought or sold all the same, and its position
+        // is settled at this last price.
+        let priced = |coin: usize| panel.close[[enter, coin]].is_finite();
         let row: Vec<f64> = (0..coins)
             .map(|coin| {
-                let tradeable = panel.close[[enter, coin]].is_finite()
-                    && panel.close[[held, coin]].is_finite();
-                if tradeable {
+                if priced(coin) {
                     predictions[[t, coin]]
                 } else {
                     f64::NAN
@@ -191,28 +208,64 @@ pub fn run(
         for (coin, weight) in weights.iter_mut().enumerate() {
             let desired = recent.iter().map(|w| w[coin]).sum::<f64>()
                 / config.horizon as f64;
-            let change = config.smoothing * (desired - *weight);
+            // A coin without a price has stopped trading: whatever was
+            // held is gone at once, not at the usual speed.
+            let change = if priced(coin) {
+                config.smoothing * (desired - *weight)
+            } else {
+                -*weight
+            };
             turnover += change.abs();
             result.coin_turnover[coin] += change.abs();
             *weight += change;
         }
 
-        let (mut price, mut funding) = (0.0, 0.0);
-        for (coin, &weight) in weights.iter().enumerate() {
+        // What every coin did over the bar; 0 for a coin whose price
+        // ends here (its position is settled at the last price).
+        let change_of = |coin: usize| {
             let before = panel.close[[enter, coin]];
             let after = panel.close[[held, coin]];
-            let moved = if before.is_finite() && after.is_finite() {
-                weight * (after / before - 1.0)
+            if before.is_finite() && after.is_finite() {
+                after / before - 1.0
             } else {
                 0.0
-            };
+            }
+        };
+        // The average coin of this bar's ranking, to tell picking the
+        // right coins from the whole market moving.
+        let ranked: Vec<usize> =
+            (0..coins).filter(|&coin| row[coin].is_finite()).collect();
+        let average = if ranked.is_empty() {
+            0.0
+        } else {
+            ranked.iter().map(|&coin| change_of(coin)).sum::<f64>()
+                / ranked.len() as f64
+        };
+
+        let (mut price, mut funding) = (0.0, 0.0);
+        let (mut long_picks, mut short_picks) = (0.0, 0.0);
+        for (coin, &weight) in weights.iter().enumerate() {
+            if weight == 0.0 {
+                continue;
+            }
+            let moved = weight * change_of(coin);
+            let picked = weight * (change_of(coin) - average);
+            if weight > 0.0 {
+                long_picks += picked;
+            } else {
+                short_picks += picked;
+            }
             // Longs (positive weight) pay a positive rate.
             let paid = -weight * panel.funding[[held, coin]];
             price += moved;
             funding += paid;
             result.coin_profit[coin] += moved + paid;
+            result.coin_position[coin] += weight;
+            result.coin_exposure[coin] += weight.abs();
         }
         result.bar.push(held);
+        result.long_picks.push(long_picks);
+        result.short_picks.push(short_picks);
         result.price.push(price);
         result.funding.push(funding);
         result.turnover.push(turnover);
@@ -296,6 +349,8 @@ impl Backtest {
                 part.price.push(self.price[i]);
                 part.funding.push(self.funding[i]);
                 part.turnover.push(self.turnover[i]);
+                part.long_picks.push(self.long_picks[i]);
+                part.short_picks.push(self.short_picks[i]);
             }
         }
         for (&ic, &bar) in self.ic.iter().zip(&self.ic_bar) {
@@ -313,15 +368,21 @@ impl Backtest {
         self.price.extend(later.price);
         self.funding.extend(later.funding);
         self.turnover.extend(later.turnover);
+        self.long_picks.extend(later.long_picks);
+        self.short_picks.extend(later.short_picks);
         self.ic.extend(later.ic);
         self.ic_bar.extend(later.ic_bar);
         let coins = later.coin_profit.len();
-        self.coin_profit.resize(coins, 0.0);
-        self.coin_turnover.resize(coins, 0.0);
-        for coin in 0..coins {
-            self.coin_profit[coin] += later.coin_profit[coin];
-            self.coin_turnover[coin] += later.coin_turnover[coin];
-        }
+        let add = |total: &mut Vec<f64>, part: &[f64]| {
+            total.resize(coins, 0.0);
+            for (sum, value) in total.iter_mut().zip(part) {
+                *sum += value;
+            }
+        };
+        add(&mut self.coin_profit, &later.coin_profit);
+        add(&mut self.coin_turnover, &later.coin_turnover);
+        add(&mut self.coin_position, &later.coin_position);
+        add(&mut self.coin_exposure, &later.coin_exposure);
     }
 
     /// Profit per bar after paying `cost_bps` on everything traded.

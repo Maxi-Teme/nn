@@ -57,5 +57,5 @@ pub use panel::{
 };
 pub use regressor::{Epoch, Regressor, TrainConfig, train};
 pub use ridge::Ridge;
-pub use universe::{UniverseConfig, load_universe, top_by_volume};
+pub use universe::{UniverseConfig, load_universe, not_crypto, top_by_volume};
 pub use walk_forward::{Fold, WalkForward};
