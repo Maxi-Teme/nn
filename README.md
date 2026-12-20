@@ -339,6 +339,7 @@ minutes.
 | `--horizon` | 1 | bars a prediction is held |
 | `--delay` | 0 | bars between prediction and trade; 1 is a harsh check |
 | `--cost-bps` | 1.0 | cost per unit traded, in hundredths of a percent |
+| `--target` | total | what the models learn to predict: `total` is the price change minus the funding paid while holding, `price` the price change alone |
 | `--holdout-days` | 0 | most recent days kept out of everything |
 | `--train-days`, `--validation-days`, `--test-days` | 365, 60, 60 | fold layout |
 | `--rolling-days` | 0 | train only on this many latest days (0: all) |
@@ -360,6 +361,10 @@ every fold pick, on its validation block, how far the portfolio moves
 toward its new target per bar (all the way, or a half, a quarter, a
 tenth, a twentieth). Trading less gives up some profit and saves far
 more in costs, so the second table is the one to judge by.
+
+A third table shows the profit of the tuned rows at 0, 1, 2 and 5 bp
+per trade. A result that needs 1 bp to survive is a result for a
+zero-fee venue or for resting orders only.
 
 More tables show where the profit comes from:
 

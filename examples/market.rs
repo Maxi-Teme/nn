@@ -30,6 +30,10 @@
 //! `--min-age-days 180` passes over coins listed less than half a year
 //! ago.
 //!
+//! The models are trained on what a position earns: the price change
+//! minus the funding paid while holding it. `--target price` trains on
+//! the price change alone.
+//!
 //! `--holdout-days` leaves the most recent days out of everything. Use it
 //! while you try ideas, and run without it once at the very end.
 
@@ -71,6 +75,7 @@ fn main() {
     let horizon: usize = args.get("horizon", 1);
     let delay: usize = args.get("delay", 0);
     let cost_bps: f64 = args.get("cost-bps", 1.0);
+    let target: String = args.get("target", "total".to_owned());
     let train_days: usize = args.get("train-days", 365);
     let rolling_days: usize = args.get("rolling-days", 0);
     let validation_days: usize = args.get("validation-days", 60);
@@ -168,9 +173,20 @@ fn main() {
         panel.date(panel.n_bars() - 1),
     );
 
+    // `--target total` (default) trains on price change minus funding,
+    // `--target price` on the price change alone.
+    let funding_in_target = match target.as_str() {
+        "total" => true,
+        "price" => false,
+        other => {
+            eprintln!("--target must be total or price, not {other}");
+            std::process::exit(1);
+        }
+    };
     let features = FeatureConfig {
         horizon,
         delay,
+        funding_in_target,
         ..FeatureConfig::default()
     };
     let dataset = build_dataset_for(&panel, &features, member.as_ref());
@@ -186,11 +202,16 @@ fn main() {
     println!(
         "{} samples with {} features, {} of them without a target (the \
          coin stopped trading\nor the data ends before the holding \
-         period is over; predicted and traded, not trained on)\nhorizon {horizon} bar(s), \
-         delay {delay}; using {} .. {}{}",
+         period is over; predicted and traded, not trained on)\ntarget: \
+         {}; horizon {horizon} bar(s), delay {delay}; using {} .. {}{}",
         dataset.len(),
         dataset.n_features(),
         dataset.len() - dataset.with_target(&(0..dataset.len())).len(),
+        if funding_in_target {
+            "price change minus funding"
+        } else {
+            "price change only"
+        },
         panel.date(bars.start),
         panel.date(bars.end - 1),
         if holdout_days > 0 {
@@ -470,6 +491,27 @@ fn main() {
     print_header();
     for (name, result) in models.iter().zip(&tuned) {
         print_row(&format!("{name}, tuned"), result, cost_bps, &panel);
+    }
+
+    // The same trades at other costs: what a taker pays differs a lot
+    // between venues, and so does what is left.
+    const COSTS: [f64; 4] = [0.0, 1.0, 2.0, 5.0];
+    println!(
+        "\nProfit per year of the tuned rows if a trade cost more or less \
+         (same trades, speed\nstill picked at {cost_bps} bp)"
+    );
+    print!("{:<22}", "model");
+    for cost in COSTS {
+        print!(" {:>8}", format!("{cost} bp"));
+    }
+    println!();
+    for (name, result) in models.iter().zip(&tuned) {
+        print!("{:<22}", format!("{name}, tuned"));
+        for cost in COSTS {
+            let s = result.summary(cost, panel.bars_per_year());
+            print!(" {:>7.1}%", s.net_annual * 100.0);
+        }
+        println!();
     }
 
     // Where does it come from? By year, and by how heavily a coin trades.

@@ -27,6 +27,18 @@
 //! the market moving. In typical moves both made about the same move, and
 //! subtracting the average leaves roughly zero for both, as it should.
 //!
+//! # What a position earns is not only the price
+//!
+//! Whoever holds a perpetual future also pays or receives funding every
+//! few hours. For most coins on most days that is small change. For a
+//! coin that everybody is short it is not: shorts can pay half a percent
+//! a day and more, which is why "sell what is overheated" looks better
+//! on a price chart than in an account. So the forward move of the
+//! target is the price change *minus the funding a long position pays*
+//! over the holding period ([`FeatureConfig::funding_in_target`]). A
+//! model trained on that learns to leave a short alone when holding it
+//! costs more than the price is likely to give.
+//!
 //! # No peeking
 //!
 //! Every feature of bar `t` uses candles up to and including bar `t`
@@ -64,6 +76,11 @@ pub struct FeatureConfig {
     pub long_window: usize,
     /// Bars of the short window (default one day of hours).
     pub short_window: usize,
+    /// Whether the target counts funding: the price change minus what a
+    /// long position pays in funding while it is held (default). Without
+    /// it the target is the price change alone, and a backtest that
+    /// charges funding is charging for something the model never saw.
+    pub funding_in_target: bool,
     /// A bar is used only if at least this many coins have features, and
     /// has targets only if at least this many coins have one: "relative
     /// to the other coins" means little with two coins.
@@ -77,6 +94,7 @@ impl Default for FeatureConfig {
             delay: 0,
             long_window: 168,
             short_window: 24,
+            funding_in_target: true,
             min_coins: 5,
         }
     }
@@ -134,8 +152,9 @@ pub struct Dataset {
     pub feature_names: Vec<String>,
     /// `samples x features`.
     pub x: Array2<Float>,
-    /// `samples x 1`: the forward move (return over the horizon divided
-    /// by the coin's volatility) minus the average forward move of the
+    /// `samples x 1`: the forward move (return over the horizon, less
+    /// funding if [`FeatureConfig::funding_in_target`], divided by the
+    /// coin's volatility) minus the average forward move of the
     /// bar's coins, clipped to ±[`CLIP`]. `NaN` where the coin has no
     /// price at the start or the end of the holding period.
     pub y: Array2<Float>,
@@ -461,8 +480,17 @@ pub fn build_dataset_for(
                 let enter = panel.close[[t + enter_offset, coin]];
                 let exit = panel.close[[t + exit_offset, coin]];
                 let typical = sigma[[t, coin]] * horizon_scale;
+                // Funding a long position pays over the bars it is held,
+                // booked like the backtest books it.
+                let paid: f64 = if config.funding_in_target {
+                    (t + enter_offset + 1..=t + exit_offset)
+                        .map(|held| panel.funding[[held, coin]])
+                        .sum()
+                } else {
+                    0.0
+                };
                 (enter.is_finite() && exit.is_finite())
-                    .then(|| (exit / enter).ln() / typical)
+                    .then(|| ((exit / enter).ln() - paid) / typical)
             })
             .collect();
         let known: Vec<f64> = forward.iter().flatten().copied().collect();

@@ -270,6 +270,64 @@ fn a_coin_about_to_stop_trading_keeps_its_samples() {
     assert!(after.coin[gone].iter().all(|&coin| coin != dying));
 }
 
+/// The target is what a long position earns: the price change minus the
+/// funding it pays while it is held.
+#[test]
+fn target_counts_funding_paid_while_holding() {
+    let config = FeatureConfig {
+        horizon: 3,
+        delay: 1,
+        long_window: 48,
+        short_window: 12,
+        ..FeatureConfig::default()
+    };
+    assert!(config.funding_in_target);
+    let price_only = FeatureConfig {
+        funding_in_target: false,
+        ..config.clone()
+    };
+    let mut panel = synthetic_panel(200, 6, 0.0, 11);
+    let plain = build_dataset(&panel, &config);
+    // Without funding both targets are the same.
+    assert_eq!(
+        plain.relative_move[..600],
+        build_dataset(&panel, &price_only).relative_move[..600]
+    );
+
+    // Longs of coin 0 pay 0.3% in bar 102 and 0.2% in bar 104. A
+    // prediction at bar 100 enters at the close of bar 101 and is held
+    // over bars 102, 103 and 104; one at bar 101 is held over 103..=105.
+    panel.funding[[102, 0]] = 0.003;
+    panel.funding[[104, 0]] = 0.002;
+    let total = build_dataset(&panel, &config);
+    let price = build_dataset(&panel, &price_only);
+    let moved = |bar: usize, coin: usize| {
+        let row = total
+            .rows(&(bar..bar + 1))
+            .find(|&row| total.coin[row] == coin)
+            .unwrap();
+        total.relative_move[row] - price.relative_move[row]
+    };
+    // Coin 0 loses the funding in its own typical moves; the average of
+    // the six coins falls by a sixth of that, so relative to the average
+    // coin 0 loses five sixths and every other coin gains one sixth.
+    let cost =
+        |bar: usize, paid: f64| paid / (total.sigma[[bar, 0]] * 3f64.sqrt());
+    assert!((moved(100, 0) + cost(100, 0.005) * 5.0 / 6.0).abs() < 1e-12);
+    assert!((moved(100, 3) - cost(100, 0.005) / 6.0).abs() < 1e-12);
+    assert!((moved(101, 0) + cost(101, 0.002) * 5.0 / 6.0).abs() < 1e-12);
+    // Funding outside the holding period does not count.
+    assert_eq!(moved(97, 0), 0.0);
+    assert_eq!(moved(104, 0), 0.0);
+    // The features do not move: funding in the short window before a
+    // bar is a feature, funding after it is not known yet.
+    let rows = total.rows(&(0..102));
+    assert_eq!(
+        total.x.slice(s![rows.clone(), ..]),
+        plain.x.slice(s![rows, ..])
+    );
+}
+
 #[test]
 fn dataset_is_relative_and_sorted() {
     let panel = synthetic_panel(400, 6, 0.0, 3);
