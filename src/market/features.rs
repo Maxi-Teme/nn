@@ -76,6 +76,12 @@ pub struct FeatureConfig {
     pub long_window: usize,
     /// Bars of the short window (default one day of hours).
     pub short_window: usize,
+    /// Bars of the slow window (default 30 days of hours). The slow
+    /// signals look back over this and over three times this.
+    pub slow_window: usize,
+    /// Which optional groups of signals are built on top of the basic
+    /// ones (default: all that need nothing but candles).
+    pub groups: Vec<FeatureGroup>,
     /// Whether the target counts funding: the price change minus what a
     /// long position pays in funding while it is held (default). Without
     /// it the target is the price change alone, and a backtest that
@@ -94,6 +100,8 @@ impl Default for FeatureConfig {
             delay: 0,
             long_window: 168,
             short_window: 24,
+            slow_window: 720,
+            groups: vec![FeatureGroup::Slow, FeatureGroup::Risk],
             funding_in_target: true,
             min_coins: 5,
         }
@@ -122,6 +130,53 @@ const COIN_FEATURES: [&str; 15] = [
     "funding_short",
     "range_position",
 ];
+/// An optional group of signals per coin. Like the basic ones each is
+/// made relative to the average over the bar's coins. A coin that lacks
+/// the history for one of them is treated as average in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeatureGroup {
+    /// What happened over the last one to three months: the basic
+    /// signals look back a week at most.
+    Slow,
+    /// What kind of coin it is right now: wild or calm, heavily or
+    /// thinly traded, moving with the market or on its own.
+    Risk,
+}
+
+impl FeatureGroup {
+    /// The group called `name` (`slow`, `risk`).
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "slow" => Some(Self::Slow),
+            "risk" => Some(Self::Risk),
+            _ => None,
+        }
+    }
+
+    /// The names of the group's signals, in column order.
+    pub fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Slow => &[
+                "ret_month",
+                "ret_quarter",
+                "below_high",
+                "vol_trend",
+                "volume_trend",
+                "age",
+            ],
+            Self::Risk => &[
+                "sigma_level",
+                "volume_level",
+                "beta",
+                "own_ret_short",
+                "own_ret_long",
+                "max_jump",
+                "skew",
+            ],
+        }
+    }
+}
+
 /// Column of the last bar's relative move, which the rule "fade the last
 /// bar" uses.
 pub const RET_1: usize = 0;
@@ -238,19 +293,33 @@ pub(super) fn rolling_sum(series: &[f64], window: usize) -> Vec<f64> {
 }
 
 /// Largest (or smallest) value of the last `window` entries; `NaN` if any
-/// is missing.
+/// is missing. One pass: `queue` holds the positions that can still
+/// become the extreme, best first.
 fn rolling_extreme(series: &[f64], window: usize, largest: bool) -> Vec<f64> {
     let mut out = vec![f64::NAN; series.len()];
-    for t in (window - 1)..series.len() {
-        let slice = &series[t + 1 - window..=t];
-        if slice.iter().any(|v| v.is_nan()) {
-            continue;
-        }
-        out[t] = if largest {
-            slice.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+    let mut queue: std::collections::VecDeque<usize> = Default::default();
+    let mut missing = 0usize;
+    let beats = |a: f64, b: f64| if largest { a >= b } else { a <= b };
+    for t in 0..series.len() {
+        if series[t].is_nan() {
+            missing += 1;
         } else {
-            slice.iter().copied().fold(f64::INFINITY, f64::min)
-        };
+            while queue.back().is_some_and(|&i| beats(series[t], series[i])) {
+                queue.pop_back();
+            }
+            queue.push_back(t);
+        }
+        if t >= window {
+            if series[t - window].is_nan() {
+                missing -= 1;
+            }
+            if queue.front() == Some(&(t - window)) {
+                queue.pop_front();
+            }
+        }
+        if t + 1 >= window && missing == 0 {
+            out[t] = series[queue[0]];
+        }
     }
     out
 }
@@ -261,7 +330,10 @@ fn rolling_extreme(series: &[f64], window: usize, largest: bool) -> Vec<f64> {
 struct CoinRows {
     /// For every bar the position of its row in `rows`, or `NO_ROW`.
     index: Vec<u32>,
-    rows: Vec<[f64; COIN_FEATURES.len()]>,
+    /// `width` values per row: the basic signals (never missing), then
+    /// those of the optional groups (`NaN` where history is lacking).
+    rows: Vec<f64>,
+    width: usize,
     /// Volatility per bar, `NaN` without enough history.
     sigma: Vec<f64>,
 }
@@ -269,10 +341,13 @@ struct CoinRows {
 const NO_ROW: u32 = u32::MAX;
 
 impl CoinRows {
-    fn get(&self, bar: usize) -> Option<&[f64; COIN_FEATURES.len()]> {
+    fn get(&self, bar: usize) -> Option<&[f64]> {
         match self.index[bar] {
             NO_ROW => None,
-            row => Some(&self.rows[row as usize]),
+            row => {
+                let start = row as usize * self.width;
+                Some(&self.rows[start..start + self.width])
+            }
         }
     }
 }
@@ -284,18 +359,186 @@ fn coin_rows(
     coin: usize,
     config: &FeatureConfig,
     member: Option<&Array2<bool>>,
+    market: &[f64],
 ) -> CoinRows {
     let (dense, sigma) = coin_features(panel, coin, config);
+    let extra = group_features(panel, coin, config, &sigma, market);
+    let extra_width = extra.len() / dense.len().max(1);
     let mut index = vec![NO_ROW; dense.len()];
     let mut rows = Vec::new();
+    let mut count = 0u32;
     for (bar, row) in dense.iter().enumerate() {
         let wanted = member.is_none_or(|member| member[[bar, coin]]);
         if wanted && row.iter().all(|v| v.is_finite()) {
-            index[bar] = rows.len() as u32;
-            rows.push(*row);
+            index[bar] = count;
+            count += 1;
+            rows.extend_from_slice(row);
+            rows.extend(
+                extra[bar * extra_width..(bar + 1) * extra_width]
+                    .iter()
+                    .map(|v| if v.is_finite() { *v } else { f64::NAN }),
+            );
         }
     }
-    CoinRows { index, rows, sigma }
+    CoinRows {
+        index,
+        rows,
+        width: COIN_FEATURES.len() + extra_width,
+        sigma,
+    }
+}
+
+/// The return of the average coin per bar: the plain average of the
+/// one-bar log returns of all coins that traded.
+fn market_returns(panel: &Panel) -> Vec<f64> {
+    let (bars, coins) = (panel.n_bars(), panel.n_coins());
+    let mut market = vec![f64::NAN; bars];
+    for (t, average) in market.iter_mut().enumerate().skip(1) {
+        let (mut sum, mut n) = (0.0, 0usize);
+        for coin in 0..coins {
+            let r = (panel.close[[t, coin]] / panel.close[[t - 1, coin]]).ln();
+            if r.is_finite() {
+                sum += r;
+                n += 1;
+            }
+        }
+        if n > 0 {
+            *average = sum / n as f64;
+        }
+    }
+    market
+}
+
+/// The signals of the optional groups of one coin, `bars x width` in one
+/// flat table, `NaN` where there is not enough history. `market` is
+/// [`market_returns`].
+fn group_features(
+    panel: &Panel,
+    coin: usize,
+    config: &FeatureConfig,
+    sigma: &[f64],
+    market: &[f64],
+) -> Vec<f64> {
+    let bars = panel.n_bars();
+    let width: usize = config.groups.iter().map(|g| g.names().len()).sum();
+    let mut out = vec![f64::NAN; bars * width];
+    if width == 0 {
+        return out;
+    }
+    let column = |table: &Array2<f64>| table.column(coin).to_vec();
+    let close = column(&panel.close);
+    let high = column(&panel.high);
+    let volume = column(&panel.quote_volume);
+    let (long, short, slow) =
+        (config.long_window, config.short_window, config.slow_window);
+    let quarter = 3 * slow;
+
+    let mut returns = vec![f64::NAN; bars];
+    for t in 1..bars {
+        returns[t] = (close[t] / close[t - 1]).ln();
+    }
+    let map =
+        |f: &dyn Fn(usize) -> f64| -> Vec<f64> { (0..bars).map(f).collect() };
+    let listed = close.iter().position(|v| v.is_finite()).unwrap_or(bars);
+
+    let mut offset = 0;
+    for group in &config.groups {
+        match group {
+            FeatureGroup::Slow => {
+                let squared = map(&|t| returns[t] * returns[t]);
+                let sigma_slow = rolling_sum(&squared, slow);
+                let volume_long = rolling_sum(&volume, long);
+                let volume_slow = rolling_sum(&volume, slow);
+                let highest = rolling_extreme(&high, quarter, true);
+                for t in long..bars {
+                    let s = sigma[t];
+                    if s.is_nan() || s <= 0.0 {
+                        continue;
+                    }
+                    let ret = |k: usize| {
+                        if t < k {
+                            return f64::NAN;
+                        }
+                        (close[t] / close[t - k]).ln() / (s * (k as f64).sqrt())
+                    };
+                    let row = &mut out[t * width + offset..];
+                    row[0] = ret(slow);
+                    row[1] = ret(quarter);
+                    // How far below the high of the last three months,
+                    // in typical moves over that time (0: at the high).
+                    row[2] = (close[t] / highest[t]).ln()
+                        / (s * (quarter as f64).sqrt());
+                    // Wilder or calmer this week than this month, and
+                    // traded more or less.
+                    row[3] = (s / (sigma_slow[t] / slow as f64).sqrt()).ln();
+                    row[4] = ((volume_long[t] / long as f64)
+                        / (volume_slow[t] / slow as f64))
+                        .ln();
+                    // Bars since the first candle, as a share of two
+                    // years (1: two years or older).
+                    let two_years = (24 * slow) as f64;
+                    row[5] = ((t - listed) as f64 / two_years).min(1.0);
+                }
+            }
+            FeatureGroup::Risk => {
+                let with_market = map(&|t| returns[t] * market[t]);
+                let market_squared = map(&|t| {
+                    // Only bars at which the coin traded count.
+                    if returns[t].is_nan() {
+                        f64::NAN
+                    } else {
+                        market[t] * market[t]
+                    }
+                });
+                let paired_market = map(&|t| {
+                    if returns[t].is_nan() {
+                        f64::NAN
+                    } else {
+                        market[t]
+                    }
+                });
+                let cross = rolling_sum(&with_market, slow);
+                let market_power = rolling_sum(&market_squared, slow);
+                let own = |window: usize| rolling_sum(&returns, window);
+                let (own_short, own_long) = (own(short), own(long));
+                let market_short = rolling_sum(&paired_market, short);
+                let market_long = rolling_sum(&paired_market, long);
+                let jump = rolling_extreme(&returns, long, true);
+                let cubed = map(&|t| returns[t].powi(3));
+                let third = rolling_sum(&cubed, long);
+                let volume_long = rolling_sum(&volume, long);
+                for t in long..bars {
+                    let s = sigma[t];
+                    if s.is_nan() || s <= 0.0 {
+                        continue;
+                    }
+                    let row = &mut out[t * width + offset..];
+                    row[0] = s.ln();
+                    row[1] = (volume_long[t] / long as f64).ln();
+                    // How much the coin moves when the average coin
+                    // moves 1%, measured over the slow window.
+                    let beta = cross[t] / market_power[t];
+                    row[2] = beta;
+                    // The coin's own move: what is left of its return
+                    // after taking out its share of the market's move.
+                    let own = |coin_sum: f64, market_sum: f64, k: usize| {
+                        (coin_sum - beta * market_sum) / (s * (k as f64).sqrt())
+                    };
+                    row[3] = own(own_short[t], market_short[t], short);
+                    row[4] = own(own_long[t], market_long[t], long);
+                    // The largest jump of the week, in typical moves:
+                    // coins that just had a spectacular hour are bought
+                    // like lottery tickets.
+                    row[5] = jump[t] / s;
+                    // Lopsidedness of the week's moves: positive if the
+                    // big ones were up.
+                    row[6] = third[t] / (long as f64 * s.powi(3));
+                }
+            }
+        }
+        offset += group.names().len();
+    }
+    out
 }
 
 /// The per-coin features of one coin, `bars x COIN_FEATURES`, and its
@@ -429,14 +672,28 @@ pub fn build_dataset_for(
         "need 0 < short_window < long_window"
     );
     let (bars, coins) = (panel.n_bars(), panel.n_coins());
-    let n_coin_features = COIN_FEATURES.len();
+    assert!(
+        config.slow_window > config.long_window,
+        "slow_window too short"
+    );
+    let group_names: Vec<&str> = config
+        .groups
+        .iter()
+        .flat_map(|group| group.names().iter().copied())
+        .collect();
+    let n_coin_features = COIN_FEATURES.len() + group_names.len();
     let n_features = n_coin_features + MARKET_FEATURES.len();
 
     if let Some(member) = member {
         assert_eq!(member.dim(), (bars, coins), "member must be bars x coins");
     }
+    let market_return = if config.groups.contains(&FeatureGroup::Risk) {
+        market_returns(panel)
+    } else {
+        Vec::new()
+    };
     let per_coin: Vec<CoinRows> = (0..coins)
-        .map(|coin| coin_rows(panel, coin, config, member))
+        .map(|coin| coin_rows(panel, coin, config, member, &market_return))
         .collect();
     let mut sigma = Array2::from_elem((bars, coins), f64::NAN);
     for (coin, rows) in per_coin.iter().enumerate() {
@@ -498,12 +755,20 @@ pub fn build_dataset_for(
         let mean_forward = (known.len() >= config.min_coins.max(2))
             .then(|| known.iter().sum::<f64>() / known.len() as f64);
 
-        // Averages over coins, per feature.
-        let mut mean = [0.0; COIN_FEATURES.len()];
+        // Averages over coins, per feature, over the coins that have it
+        // (the basic features are never missing).
+        let mut mean = vec![0.0; n_coin_features];
+        let mut having = vec![0usize; n_coin_features];
         for &coin in &present {
-            for (m, v) in mean.iter_mut().zip(row_of(coin)) {
-                *m += v / n;
+            for (j, v) in row_of(coin).iter().enumerate() {
+                if v.is_finite() {
+                    mean[j] += v;
+                    having[j] += 1;
+                }
             }
+        }
+        for (m, &count) in mean.iter_mut().zip(&having) {
+            *m /= count.max(1) as f64;
         }
         let dispersion = (present
             .iter()
@@ -533,7 +798,10 @@ pub fn build_dataset_for(
         for (&coin, fwd) in present.iter().zip(&forward) {
             let row = row_of(coin);
             for (value, m) in row.iter().zip(&mean) {
-                x.push((value - m).clamp(-CLIP, CLIP) as Float);
+                // A coin without the history for a signal counts as
+                // average in it.
+                let relative = if value.is_finite() { value - m } else { 0.0 };
+                x.push(relative.clamp(-CLIP, CLIP) as Float);
             }
             x.extend(market.iter().map(|&v| v.clamp(-CLIP, CLIP) as Float));
             let relative = match (fwd, mean_forward) {
@@ -550,6 +818,7 @@ pub fn build_dataset_for(
     let samples = bar.len();
     let feature_names = COIN_FEATURES
         .iter()
+        .chain(&group_names)
         .chain(&MARKET_FEATURES)
         .map(|name| (*name).to_owned())
         .collect();
@@ -602,5 +871,47 @@ impl Scaler {
             column.mapv_inplace(|v| (v - m) / s);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one-pass rolling extreme agrees with looking at every window.
+    #[test]
+    fn rolling_extreme_matches_the_slow_way() {
+        // A fixed jumble of values with two gaps.
+        let mut series: Vec<f64> = (0..200u64)
+            .map(|i| ((i * 7919 + 13) % 101) as f64 - ((i * 31) % 17) as f64)
+            .collect();
+        series[40] = f64::NAN;
+        series[41] = f64::NAN;
+        series[150] = f64::NAN;
+        for window in [1, 2, 7, 30] {
+            for largest in [true, false] {
+                let fast = rolling_extreme(&series, window, largest);
+                for t in 0..series.len() {
+                    let expected = if t + 1 < window {
+                        f64::NAN
+                    } else {
+                        let slice = &series[t + 1 - window..=t];
+                        if slice.iter().any(|v| v.is_nan()) {
+                            f64::NAN
+                        } else if largest {
+                            slice.iter().copied().fold(f64::MIN, f64::max)
+                        } else {
+                            slice.iter().copied().fold(f64::MAX, f64::min)
+                        }
+                    };
+                    assert!(
+                        fast[t] == expected
+                            || (fast[t].is_nan() && expected.is_nan()),
+                        "window {window} at {t}: {} vs {expected}",
+                        fast[t]
+                    );
+                }
+            }
+        }
     }
 }

@@ -7,10 +7,10 @@ use nn::autograd::{GRADIENT_TOLERANCE, Tensor, check_gradients};
 use nn::market::backtest::{self, BacktestConfig, target_weights};
 use nn::market::metrics::{correlation, rank_correlation, ranks, wide};
 use nn::market::{
-    Candles, CoinHistory, FeatureConfig, HOUR_MS, Panel, Regressor, Ridge,
-    Scaler, TrainConfig, UniverseConfig, WalkForward, build_dataset,
-    build_dataset_for, format_time, load_universe, not_crypto, parse_candles,
-    parse_funding, top_by_volume, train,
+    Candles, CoinHistory, FeatureConfig, FeatureGroup, HOUR_MS, Panel,
+    Regressor, Ridge, Scaler, TrainConfig, UniverseConfig, WalkForward,
+    build_dataset, build_dataset_for, format_time, load_universe, not_crypto,
+    parse_candles, parse_funding, top_by_volume, train,
 };
 
 /// A small deterministic random generator (xorshift), so the synthetic
@@ -206,6 +206,97 @@ fn features_do_not_see_the_future() {
     assert_ne!(
         before.x.slice(s![later.clone(), ..]),
         after.x.slice(s![later, ..])
+    );
+}
+
+/// The optional signal groups: same safety check, and a few values that
+/// can be reasoned out.
+#[test]
+fn signal_groups_are_built_from_the_past_only() {
+    let config = FeatureConfig {
+        long_window: 48,
+        short_window: 12,
+        slow_window: 60,
+        ..FeatureConfig::default()
+    };
+    assert_eq!(config.groups, [FeatureGroup::Slow, FeatureGroup::Risk]);
+    assert_eq!(FeatureGroup::parse("slow"), Some(FeatureGroup::Slow));
+    assert_eq!(FeatureGroup::parse("fast"), None);
+    let panel = synthetic_panel(500, 6, 0.0, 5);
+    let dataset = build_dataset(&panel, &config);
+    let basic = build_dataset(
+        &panel,
+        &FeatureConfig {
+            groups: Vec::new(),
+            ..config.clone()
+        },
+    );
+    // 15 basic signals, 6 slow, 7 risk, 10 for the market as a whole.
+    assert_eq!(basic.n_features(), 25);
+    assert_eq!(dataset.n_features(), 38);
+    assert_eq!(dataset.feature_names.len(), 38);
+    assert_eq!(dataset.feature_names[15], "ret_month");
+    assert_eq!(dataset.feature_names[21], "sigma_level");
+    assert_eq!(dataset.feature_names[28], "market_ret_1");
+    assert!(dataset.x.iter().all(|v| v.is_finite()));
+    // The groups add columns; samples and basic columns stay the same.
+    assert_eq!(dataset.bar, basic.bar);
+    assert_eq!(dataset.x.slice(s![.., ..15]), basic.x.slice(s![.., ..15]));
+    assert_eq!(dataset.x.slice(s![.., 28..]), basic.x.slice(s![.., 15..]));
+
+    let column = |name: &str| {
+        dataset
+            .feature_names
+            .iter()
+            .position(|n| n == name)
+            .unwrap()
+    };
+    let at = |bar: usize, coin: usize, name: &str| {
+        let row = dataset
+            .rows(&(bar..bar + 1))
+            .find(|&row| dataset.coin[row] == coin)
+            .unwrap();
+        wide(dataset.x[[row, column(name)]])
+    };
+    // Coin 5 is made 2.5 times as wild as coin 0, and it shows.
+    let gap = at(300, 5, "sigma_level") - at(300, 0, "sigma_level");
+    assert!((gap - 2.5f64.ln()).abs() < 0.3, "sigma gap {gap}");
+    // All coins are equally old, so nobody is older than average.
+    assert_eq!(at(300, 2, "age"), 0.0);
+    // Three months back needs 180 bars of history: before that the
+    // signal is missing and the coin counts as average.
+    assert_eq!(at(100, 2, "ret_quarter"), 0.0);
+    assert_ne!(at(300, 2, "ret_quarter"), 0.0);
+    // Independent random walks follow the average coin by about their
+    // share of it; the wild coin more than the calm one.
+    assert!(at(300, 5, "beta") > at(300, 0, "beta"));
+
+    // Rewrite everything after the cut: nothing before it moves.
+    let cut = 400;
+    let mut changed = panel.clone();
+    for table in [
+        &mut changed.open,
+        &mut changed.high,
+        &mut changed.low,
+        &mut changed.close,
+        &mut changed.quote_volume,
+        &mut changed.taker_buy_quote,
+    ] {
+        table
+            .slice_mut(s![cut + 1.., ..])
+            .mapv_inplace(|v| v * 1.37);
+    }
+    let after = build_dataset(&changed, &config);
+    let rows = dataset.rows(&(0..cut + 1));
+    assert_eq!(
+        dataset.x.slice(s![rows.clone(), ..]),
+        after.x.slice(s![rows, ..]),
+        "signals changed when only the future changed"
+    );
+    let later = dataset.rows(&(cut + 1..500));
+    assert_ne!(
+        dataset.x.slice(s![later.clone(), 15..28]),
+        after.x.slice(s![later, 15..28])
     );
 }
 

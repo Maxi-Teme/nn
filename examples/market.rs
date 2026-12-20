@@ -34,6 +34,12 @@
 //! minus the funding paid while holding it. `--target price` trains on
 //! the price change alone.
 //!
+//! On top of the basic signals (the last hours to a week of price,
+//! volume and funding) come two optional groups: `slow` (the last one to
+//! three months, coin age) and `risk` (how wild, how heavily traded, how
+//! tied to the market a coin is). `--signals none` or `--signals slow`
+//! leaves groups out, to see what each is worth.
+//!
 //! `--holdout-days` leaves the most recent days out of everything. Use it
 //! while you try ideas, and run without it once at the very end.
 
@@ -48,9 +54,9 @@ use nn::Float;
 use nn::market::backtest::{self, Backtest, BacktestConfig};
 use nn::market::metrics::{correlation, wide};
 use nn::market::{
-    FeatureConfig, HOUR_MS, Panel, RET_1, RET_SHORT, Regressor, Ridge, Scaler,
-    TrainConfig, UniverseConfig, WalkForward, build_dataset_for, candle_files,
-    load_universe, not_crypto, train,
+    FeatureConfig, FeatureGroup, HOUR_MS, Panel, RET_1, RET_SHORT, Regressor,
+    Ridge, Scaler, TrainConfig, UniverseConfig, WalkForward, build_dataset_for,
+    candle_files, load_universe, not_crypto, train,
 };
 
 /// Ridge penalties tried per fold; the validation block picks one.
@@ -76,6 +82,7 @@ fn main() {
     let delay: usize = args.get("delay", 0);
     let cost_bps: f64 = args.get("cost-bps", 1.0);
     let target: String = args.get("target", "total".to_owned());
+    let signals: String = args.get("signals", "slow,risk".to_owned());
     let train_days: usize = args.get("train-days", 365);
     let rolling_days: usize = args.get("rolling-days", 0);
     let validation_days: usize = args.get("validation-days", 60);
@@ -183,10 +190,24 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // `--signals`: optional groups of signals on top of the basic ones
+    // (`none` for the basic ones alone).
+    let groups: Vec<FeatureGroup> = signals
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "none")
+        .map(|name| {
+            FeatureGroup::parse(name).unwrap_or_else(|| {
+                eprintln!("--signals knows slow, risk and none, not {name}");
+                std::process::exit(1);
+            })
+        })
+        .collect();
     let features = FeatureConfig {
         horizon,
         delay,
         funding_in_target,
+        groups,
         ..FeatureConfig::default()
     };
     let dataset = build_dataset_for(&panel, &features, member.as_ref());
@@ -536,7 +557,7 @@ fn main() {
             dataset.feature_names.iter().zip(ridge.weights).collect();
         weights.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
         println!("\nLargest ridge weights of the last fold:");
-        for (name, weight) in weights.iter().take(8) {
+        for (name, weight) in weights.iter().take(12) {
             println!("  {name:<18} {weight:>+8.4}");
         }
     }

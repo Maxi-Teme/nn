@@ -48,8 +48,8 @@ mod walk_forward;
 
 pub use backtest::{Backtest, BacktestConfig, Summary};
 pub use features::{
-    CLIP, Dataset, FeatureConfig, RET_1, RET_SHORT, Scaler, build_dataset,
-    build_dataset_for,
+    CLIP, Dataset, FeatureConfig, FeatureGroup, RET_1, RET_SHORT, Scaler,
+    build_dataset, build_dataset_for,
 };
 pub use panel::{
     Candles, CoinHistory, HOUR_MS, Panel, candle_files, format_time,
