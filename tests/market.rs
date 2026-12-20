@@ -451,6 +451,14 @@ fn backtest_counts_price_funding_and_costs() {
     assert!(close_to(&second.price, &[-0.05]));
     assert!(close_to(&second.turnover, &[3.0]));
 
+    // Two stretches glued together are one longer record.
+    let mut twice = result.clone();
+    twice.extend(result.clone());
+    assert_eq!(twice.bar, [1, 2, 1, 2]);
+    assert!(close_to(&twice.turnover, &[1.0, 3.0, 1.0, 3.0]));
+    assert!(close_to(&twice.coin_turnover, &[4.0, 4.0]));
+    assert!((twice.net(10.0).iter().sum::<f64>() - 2.0 * net).abs() < 1e-12);
+
     // Moving half of the way trades half as much at first.
     let slow = backtest::run(
         &panel,

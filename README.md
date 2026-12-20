@@ -352,6 +352,12 @@ unit traded before trading costs. Compare it with what a trade really
 costs you: about half the spread on a zero-fee venue (well under 1 bp for
 Bitcoin, several bp for small coins), 4.5 bp as a taker on Hyperliquid.
 
+The first table trades every prediction at full speed. The second lets
+every fold pick, on its validation block, how far the portfolio moves
+toward its new target per bar (all the way, or a half, a quarter, a
+tenth, a twentieth). Trading less gives up some profit and saves far
+more in costs, so the second table is the one to judge by.
+
 Two more tables show where the profit comes from: by year (an edge
 that shrinks every year is being competed away) and by how heavily a
 coin trades (only profit in heavily traded coins, where spreads are

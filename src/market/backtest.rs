@@ -307,6 +307,23 @@ impl Backtest {
         part
     }
 
+    /// Appends a later stretch of trading, for example the next fold.
+    pub fn extend(&mut self, later: Backtest) {
+        self.bar.extend(later.bar);
+        self.price.extend(later.price);
+        self.funding.extend(later.funding);
+        self.turnover.extend(later.turnover);
+        self.ic.extend(later.ic);
+        self.ic_bar.extend(later.ic_bar);
+        let coins = later.coin_profit.len();
+        self.coin_profit.resize(coins, 0.0);
+        self.coin_turnover.resize(coins, 0.0);
+        for coin in 0..coins {
+            self.coin_profit[coin] += later.coin_profit[coin];
+            self.coin_turnover[coin] += later.coin_turnover[coin];
+        }
+    }
+
     /// Profit per bar after paying `cost_bps` on everything traded.
     pub fn net(&self, cost_bps: f64) -> Vec<f64> {
         (0..self.price.len())

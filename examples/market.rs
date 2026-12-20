@@ -43,6 +43,11 @@ use nn::market::{
 /// Ridge penalties tried per fold; the validation block picks one.
 const RIDGE_LAMBDAS: [f64; 5] = [0.0, 0.01, 0.1, 1.0, 10.0];
 
+/// Trading speeds tried per fold: the share of the way the portfolio
+/// moves toward its new target every bar. The validation block picks the
+/// one with the most profit after costs.
+const SPEEDS: [f64; 5] = [1.0, 0.5, 0.25, 0.1, 0.05];
+
 fn main() {
     let mut args = Args::parse();
     let dir = args
@@ -155,6 +160,11 @@ fn main() {
         .iter()
         .map(|_| Array2::from_elem(shape, f64::NAN))
         .collect();
+    // Predictions on the validation block of the fold at hand.
+    let mut validation: Vec<Array2<f64>> = predictions.clone();
+    // Every model traded at the speed its validation block picked, fold
+    // after fold.
+    let mut tuned: Vec<Backtest> = vec![Backtest::default(); models.len()];
     let mut last_ridge = None;
     let trade = BacktestConfig {
         horizon,
@@ -169,7 +179,7 @@ fn main() {
         train_days,
     );
     println!(
-        "{:>4}  {:<24} {:>8} {:>9}  {:>7} {:>9}  {:>9} {:>9}",
+        "{:>4}  {:<24} {:>8} {:>9}  {:>7} {:>9}  {:>9} {:>9}  {:>10}",
         "fold",
         "test block",
         "lambda",
@@ -178,6 +188,7 @@ fn main() {
         "net val",
         "ridge IC",
         "net IC",
+        "speed r/n",
     );
     for (number, fold) in folds.iter().enumerate() {
         let started = Instant::now();
@@ -254,6 +265,58 @@ fn main() {
             predictions[2][at] = ridge_test[i];
             predictions[3][at] = network_test[i];
         }
+        // The same for the validation block, to pick each model's
+        // trading speed where the test block cannot influence it.
+        let ridge_validation_predictions =
+            ridge.predict(&x_validation_scaled).to_vec();
+        for (i, row) in validation_rows.clone().enumerate() {
+            let at = [dataset.bar[row], dataset.coin[row]];
+            validation[0][at] = -wide(x_validation[[i, RET_1]]);
+            validation[1][at] = wide(x_validation[[i, RET_SHORT]]);
+            validation[2][at] = ridge_validation_predictions[i];
+            validation[3][at] = network_validation[i];
+        }
+        let mut speeds = Vec::new();
+        for model in 0..models.len() {
+            let at_speed = |table: &Array2<f64>, bars, smoothing| {
+                let config = BacktestConfig {
+                    smoothing,
+                    ..trade.clone()
+                };
+                backtest::run(&panel, &dataset.sigma, table, bars, &config)
+            };
+            let speed = SPEEDS
+                .iter()
+                .map(|&speed| {
+                    let profit: f64 = at_speed(
+                        &validation[model],
+                        fold.validation.clone(),
+                        speed,
+                    )
+                    .net(cost_bps)
+                    .iter()
+                    .sum();
+                    (speed, profit)
+                })
+                // The first of equals wins, so a model without a signal
+                // stays at full speed (and trades nothing anyway).
+                .fold((SPEEDS[0], f64::NEG_INFINITY), |best, tried| {
+                    if tried.1 > best.1 { tried } else { best }
+                })
+                .0;
+            tuned[model].extend(at_speed(
+                &predictions[model],
+                fold.test.clone(),
+                speed,
+            ));
+            speeds.push(speed);
+        }
+        for table in &mut validation {
+            table
+                .slice_mut(s![fold.validation.clone(), ..])
+                .fill(f64::NAN);
+        }
+
         let fold_ic = |model: usize| {
             backtest::run(
                 &panel,
@@ -267,7 +330,7 @@ fn main() {
         };
         println!(
             "{:>4}  {:<24} {:>8} {:>9.4}  {:>7} {:>9}  {:>9} {:>9}  \
-             ({:.0} s)",
+             {:>10}  ({:.0} s)",
             number + 1,
             format!(
                 "{}..{}",
@@ -280,6 +343,7 @@ fn main() {
             or_dash(network_score),
             or_dash(fold_ic(2)),
             or_dash(fold_ic(3)),
+            format!("{}/{}", speeds[2], speeds[3]),
             started.elapsed().as_secs_f64(),
         );
         last_ridge = Some(ridge);
@@ -312,28 +376,24 @@ fn main() {
     }
 
     println!(
-        "\nTrading less: the same predictions, moving only part of the \
-         way to the new\nportfolio every bar. Do not pick the best row \
-         from this table and call it the\nresult; pick on validation \
-         data or on a held-out period."
+        "\nThe same, but every fold trades at the speed that earned most \
+         after costs on its\nvalidation block (the share of the way to \
+         the new portfolio moved per bar). These\nare the rows to judge \
+         by."
     );
     print_header();
-    for model in [2, 3] {
-        for smoothing in [0.5, 0.25, 0.1] {
-            let name = format!("{} x{smoothing}", models[model]);
-            print_row(&name, &run(model, smoothing), cost_bps, &panel);
-        }
+    for (name, result) in models.iter().zip(&tuned) {
+        print_row(&format!("{name}, tuned"), result, cost_bps, &panel);
     }
 
     // Where does it come from? By year, and by how heavily a coin trades.
-    let network = run(3, 1.0);
-    let subject = if network.turnover.iter().sum::<f64>() > 0.0 {
-        ("network", network)
-    } else {
-        ("ridge", run(2, 1.0))
-    };
-    print_by_year(subject.0, &subject.1, cost_bps, &panel);
-    print_by_liquidity(subject.0, &subject.1, &panel, tested.clone());
+    for model in [2, 3] {
+        let name = format!("{}, tuned", models[model]);
+        if tuned[model].turnover.iter().sum::<f64>() > 0.0 {
+            print_by_year(&name, &tuned[model], cost_bps, &panel);
+            print_by_liquidity(&name, &tuned[model], &panel, tested.clone());
+        }
+    }
 
     if let Some(ridge) = last_ridge {
         let mut weights: Vec<(&String, f64)> =
@@ -389,8 +449,15 @@ fn add(sum: &mut [f64], part: &[f64]) {
 fn print_by_year(name: &str, result: &Backtest, cost_bps: f64, panel: &Panel) {
     println!("\nBy year ({name})");
     println!(
-        "{:<6} {:>7} {:>6} {:>9} {:>9} {:>10} {:>8}",
-        "year", "IC", "t(IC)", "gross bp", "turnover", "break-even", "net/year",
+        "{:<6} {:>7} {:>6} {:>9} {:>9} {:>10} {:>8} {:>7}",
+        "year",
+        "IC",
+        "t(IC)",
+        "gross bp",
+        "turnover",
+        "break-even",
+        "net/year",
+        "Sharpe",
     );
     let year_of = |bar: usize| panel.date(bar)[..4].to_owned();
     let mut years: Vec<String> =
@@ -401,7 +468,7 @@ fn print_by_year(name: &str, result: &Backtest, cost_bps: f64, panel: &Panel) {
             .period(|bar| year_of(bar) == year)
             .summary(cost_bps, panel.bars_per_year());
         println!(
-            "{:<6} {:>7.4} {:>6.1} {:>9.3} {:>9.2} {:>7.2} bp {:>7.1}%",
+            "{:<6} {:>7.4} {:>6.1} {:>9.3} {:>9.2} {:>7.2} bp {:>7.1}% {:>7.2}",
             year,
             s.ic,
             s.ic_t,
@@ -409,6 +476,7 @@ fn print_by_year(name: &str, result: &Backtest, cost_bps: f64, panel: &Panel) {
             s.turnover,
             s.breakeven_bps,
             s.net_annual * 100.0,
+            s.net_sharpe,
         );
     }
 }
