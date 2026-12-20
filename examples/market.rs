@@ -179,7 +179,8 @@ fn main() {
         train_days,
     );
     println!(
-        "{:>4}  {:<24} {:>8} {:>9}  {:>7} {:>9}  {:>9} {:>9}  {:>10}",
+        "{:>4}  {:<24} {:>8} {:>9}  {:>7} {:>9}  {:>9} {:>9}  {:>10} \
+         {:>8} {:>8}",
         "fold",
         "test block",
         "lambda",
@@ -189,6 +190,13 @@ fn main() {
         "ridge IC",
         "net IC",
         "speed r/n",
+        "ridge %",
+        "net %",
+    );
+    println!(
+        "      (the last two columns are the profit of the test block \
+         after costs, in % of\n      the money in positions, at the \
+         speed picked on validation)"
     );
     for (number, fold) in folds.iter().enumerate() {
         let started = Instant::now();
@@ -277,6 +285,7 @@ fn main() {
             validation[3][at] = network_validation[i];
         }
         let mut speeds = Vec::new();
+        let mut profits = Vec::new();
         for model in 0..models.len() {
             let at_speed = |table: &Array2<f64>, bars, smoothing| {
                 let config = BacktestConfig {
@@ -304,11 +313,10 @@ fn main() {
                     if tried.1 > best.1 { tried } else { best }
                 })
                 .0;
-            tuned[model].extend(at_speed(
-                &predictions[model],
-                fold.test.clone(),
-                speed,
-            ));
+            let traded =
+                at_speed(&predictions[model], fold.test.clone(), speed);
+            profits.push(100.0 * traded.net(cost_bps).iter().sum::<f64>());
+            tuned[model].extend(traded);
             speeds.push(speed);
         }
         for table in &mut validation {
@@ -330,7 +338,7 @@ fn main() {
         };
         println!(
             "{:>4}  {:<24} {:>8} {:>9.4}  {:>7} {:>9}  {:>9} {:>9}  \
-             {:>10}  ({:.0} s)",
+             {:>10} {:>+8.1} {:>+8.1}  ({:.0} s)",
             number + 1,
             format!(
                 "{}..{}",
@@ -344,6 +352,8 @@ fn main() {
             or_dash(fold_ic(2)),
             or_dash(fold_ic(3)),
             format!("{}/{}", speeds[2], speeds[3]),
+            profits[2],
+            profits[3],
             started.elapsed().as_secs_f64(),
         );
         last_ridge = Some(ridge);
