@@ -345,6 +345,7 @@ minutes.
 | `--hidden`, `--epochs`, `--ensemble` | 32,16 / 20 / 3 | network size, training length, random starts averaged |
 | `--symbols` | all | e.g. `BTCUSDT,ETHUSDT,SOLUSDT` |
 | `--universe` | 0 | trade only the N most traded coins as of each day (0: every coin in the folder) |
+| `--min-age-days` | 0 | with `--universe`: days a coin must have traded before it can be picked |
 | `--exclude` | tradfi | with `--universe`: tickers never picked. `tradfi` is the built-in list of perps on stocks, funds, metals and currencies; `none` keeps everything; `tradfi,FOO,BAR` adds to the list |
 
 ### 3. Read the result honestly
@@ -363,6 +364,8 @@ more in costs, so the second table is the one to judge by.
 More tables show where the profit comes from:
 
 - **By year.** An edge that shrinks every year is being competed away.
+  The last columns split each year into the long side, the short side
+  and funding, and show its worst single day.
 - **By source.** Coins bought that beat the average coin, coins sold
   short that fell behind it, the market as a whole, funding, costs.
   Profit that sits only in short positions is the hardest to collect.

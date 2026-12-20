@@ -325,6 +325,7 @@ fn universe_ranks_by_past_volume_only() {
         window: 10,
         refresh: 5,
         exclude: Vec::new(),
+        min_age: 0,
     };
     let volume = volumes_with_a_newcomer();
     let member = top_by_volume(&volume, &config);
@@ -354,10 +355,25 @@ fn universe_ranks_by_past_volume_only() {
     assert_eq!(member.slice(s![..41, ..]), after.slice(s![..41, ..]));
 
     // A coin that stops trading drops out at the next ranking.
-    let mut dead = volume;
+    let mut dead = volume.clone();
     dead.slice_mut(s![50.., 0]).fill(f64::NAN);
     let member = top_by_volume(&dead, &config);
     assert!(member[[49, 0]] && !member[[50, 0]]);
+
+    // A fresh listing has to wait: coin 3 lists at bar 30 and is the most
+    // traded at once. Without a minimum age it is picked at the first
+    // ranking with a full window (bar 40), with 25 bars not before bar 55.
+    let mut fresh = volume;
+    fresh.slice_mut(s![..30, 3]).fill(f64::NAN);
+    let member = top_by_volume(&fresh, &config);
+    assert!(!member[[39, 3]] && member[[40, 3]]);
+    let seasoned = UniverseConfig {
+        min_age: 25,
+        ..config
+    };
+    let member = top_by_volume(&fresh, &seasoned);
+    assert!(!member[[54, 3]] && member[[55, 3]]);
+    assert!(member[[54, 0]] && member[[54, 1]]);
 }
 
 #[test]
@@ -417,6 +433,7 @@ fn universe_loader_skips_coins_that_never_mattered() {
         window: 5,
         refresh: 5,
         exclude: vec!["GOLD".to_owned()],
+        min_age: 0,
     };
     assert!(config.excludes("GOLDUSDT") && !config.excludes("BIG"));
     let (panel, member) = load_universe(&dir, HOUR_MS, &config).unwrap();

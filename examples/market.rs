@@ -27,6 +27,8 @@
 //! the 30 most traded coins as of each day, dead coins included. Perps
 //! on stocks, funds, gold and the like are left out; `--exclude none`
 //! keeps them, `--exclude tradfi,FOO,BAR` leaves out more.
+//! `--min-age-days 180` passes over coins listed less than half a year
+//! ago.
 //!
 //! `--holdout-days` leaves the most recent days out of everything. Use it
 //! while you try ideas, and run without it once at the very end.
@@ -65,6 +67,7 @@ fn main() {
     let universe: usize = args.get("universe", 0);
     let universe_days: usize = args.get("universe-days", 30);
     let exclude: String = args.get("exclude", "tradfi".to_owned());
+    let min_age_days: usize = args.get("min-age-days", 0);
     let horizon: usize = args.get("horizon", 1);
     let delay: usize = args.get("delay", 0);
     let cost_bps: f64 = args.get("cost-bps", 1.0);
@@ -128,6 +131,7 @@ fn main() {
             window: universe_days * per_day,
             refresh: per_day,
             exclude,
+            min_age: min_age_days * per_day,
         };
         let files = candle_files(&dir).unwrap_or_default();
         let left_out =
@@ -138,9 +142,17 @@ fn main() {
             "universe: the {universe} most traded coins of the last \
              {universe_days} days, picked daily; {} of {} coins were ever \
              picked ({left_out} left out: perps on stocks, funds, metals \
-             and the like, or named with --exclude)",
+             and the like, or named with --exclude){}",
             panel.n_coins(),
             files.len() - left_out,
+            if min_age_days > 0 {
+                format!(
+                    "\na coin can be picked {min_age_days} days after its \
+                     first candle at the earliest"
+                )
+            } else {
+                String::new()
+            },
         );
         (panel, Some(member))
     } else {
@@ -530,11 +542,14 @@ fn add(sum: &mut [f64], part: &[f64]) {
 }
 
 /// One row per calendar year: an edge that shrinks every year is being
-/// competed away.
+/// competed away. The last columns say where a year's result came from
+/// (coins bought and coins sold short, each against the average coin,
+/// and funding, in % per year) and how bad its worst day was.
 fn print_by_year(name: &str, result: &Backtest, cost_bps: f64, panel: &Panel) {
     println!("\nBy year ({name})");
     println!(
-        "{:<6} {:>7} {:>6} {:>9} {:>9} {:>10} {:>8} {:>7}",
+        "{:<6} {:>7} {:>6} {:>9} {:>9} {:>10} {:>8} {:>7}  {:>7} {:>7} \
+         {:>8} {:>10}",
         "year",
         "IC",
         "t(IC)",
@@ -543,17 +558,32 @@ fn print_by_year(name: &str, result: &Backtest, cost_bps: f64, panel: &Panel) {
         "break-even",
         "net/year",
         "Sharpe",
+        "long",
+        "short",
+        "funding",
+        "worst day",
     );
     let year_of = |bar: usize| panel.date(bar)[..4].to_owned();
     let mut years: Vec<String> =
         result.bar.iter().map(|&bar| year_of(bar)).collect();
     years.dedup();
+    let per_day = (panel.bars_per_year() / 365.25).round().max(1.0) as usize;
     for year in years {
-        let s = result
-            .period(|bar| year_of(bar) == year)
-            .summary(cost_bps, panel.bars_per_year());
+        let part = result.period(|bar| year_of(bar) == year);
+        let s = part.summary(cost_bps, panel.bars_per_year());
+        let per_year = |series: &[f64]| {
+            100.0 * series.iter().sum::<f64>() / series.len().max(1) as f64
+                * panel.bars_per_year()
+        };
+        // The worst stretch of one day, after costs.
+        let net = part.net(cost_bps);
+        let worst = net
+            .windows(per_day.min(net.len()).max(1))
+            .map(|day| day.iter().sum::<f64>())
+            .fold(0.0, f64::min);
         println!(
-            "{:<6} {:>7.4} {:>6.1} {:>9.3} {:>9.2} {:>7.2} bp {:>7.1}% {:>7.2}",
+            "{:<6} {:>7.4} {:>6.1} {:>9.3} {:>9.2} {:>7.2} bp {:>7.1}% \
+             {:>7.2}  {:>+6.1}% {:>+6.1}% {:>+7.1}% {:>+9.1}%",
             year,
             s.ic,
             s.ic_t,
@@ -562,6 +592,10 @@ fn print_by_year(name: &str, result: &Backtest, cost_bps: f64, panel: &Panel) {
             s.breakeven_bps,
             s.net_annual * 100.0,
             s.net_sharpe,
+            per_year(&part.long_picks),
+            per_year(&part.short_picks),
+            per_year(&part.funding),
+            100.0 * worst,
         );
     }
 }

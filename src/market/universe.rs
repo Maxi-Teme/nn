@@ -47,6 +47,11 @@ pub struct UniverseConfig {
     /// Tickers that are never picked, without the `USDT` at the end
     /// (default [`not_crypto`]).
     pub exclude: Vec<String>,
+    /// Bars a coin must have been trading before it can be picked,
+    /// counted from its first candle (default 0: as soon as it has a
+    /// full `window`). A fresh listing is the wildest thing on an
+    /// exchange: thin, easy to squeeze, and often not offered elsewhere.
+    pub min_age: usize,
 }
 
 /// The perpetual futures on Binance that do not follow a crypto coin:
@@ -69,6 +74,7 @@ impl UniverseConfig {
             window: 720,
             refresh: 24,
             exclude: not_crypto(),
+            min_age: 0,
         }
     }
 
@@ -84,7 +90,8 @@ impl UniverseConfig {
 /// where a coin did not trade.
 ///
 /// The ranking at bar `t` sums the volume of bars `t - window + 1 ..= t`,
-/// nothing later.
+/// nothing later. Coins whose first candle is less than `min_age` bars
+/// back are passed over.
 pub fn top_by_volume(
     quote_volume: &Array2<f64>,
     config: &UniverseConfig,
@@ -97,11 +104,23 @@ pub fn top_by_volume(
         })
         .collect();
 
+    // The bar of every coin's first candle.
+    let listed: Vec<usize> = (0..coins)
+        .map(|coin| {
+            quote_volume
+                .column(coin)
+                .iter()
+                .position(|volume| volume.is_finite())
+                .unwrap_or(bars)
+        })
+        .collect();
+
     let mut member = Array2::from_elem((bars, coins), false);
     let mut current: Vec<usize> = Vec::new();
     for t in 0..bars {
         if t % config.refresh == 0 {
             let mut ranked: Vec<(usize, f64)> = (0..coins)
+                .filter(|&coin| t >= listed[coin] + config.min_age)
                 .map(|coin| (coin, trailing[coin][t]))
                 .filter(|(_, volume)| volume.is_finite())
                 .collect();
