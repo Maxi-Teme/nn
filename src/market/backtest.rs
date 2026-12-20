@@ -79,6 +79,9 @@ impl Default for BacktestConfig {
 /// before trading costs.
 #[derive(Debug, Clone, Default)]
 pub struct Backtest {
+    /// The bar each entry was held over (its price change is from the
+    /// close before to the close of this bar).
+    pub bar: Vec<usize>,
     /// Profit from price changes per bar, as a fraction.
     pub price: Vec<f64>,
     /// Funding received (negative: paid) per bar.
@@ -90,6 +93,13 @@ pub struct Backtest {
     /// the horizon divided by volatility), per bar that had at least
     /// three coins: the "information coefficient", IC.
     pub ic: Vec<f64>,
+    /// The held bar of each entry of `ic`.
+    pub ic_bar: Vec<usize>,
+    /// Profit before trading costs (price change plus funding) that each
+    /// coin contributed over the whole run.
+    pub coin_profit: Vec<f64>,
+    /// Amount traded in each coin over the whole run.
+    pub coin_turnover: Vec<f64>,
 }
 
 /// The portfolio a row of predictions asks for:
@@ -142,7 +152,11 @@ pub fn run(
         "smoothing must be in (0, 1]"
     );
     let coins = panel.n_coins();
-    let mut result = Backtest::default();
+    let mut result = Backtest {
+        coin_profit: vec![0.0; coins],
+        coin_turnover: vec![0.0; coins],
+        ..Backtest::default()
+    };
     let mut weights = vec![0.0; coins];
     // The last `horizon` target portfolios.
     let mut recent: Vec<Vec<f64>> = Vec::new();
@@ -179,6 +193,7 @@ pub fn run(
                 / config.horizon as f64;
             let change = config.smoothing * (desired - *weight);
             turnover += change.abs();
+            result.coin_turnover[coin] += change.abs();
             *weight += change;
         }
 
@@ -186,12 +201,18 @@ pub fn run(
         for (coin, &weight) in weights.iter().enumerate() {
             let before = panel.close[[enter, coin]];
             let after = panel.close[[held, coin]];
-            if before.is_finite() && after.is_finite() {
-                price += weight * (after / before - 1.0);
-            }
+            let moved = if before.is_finite() && after.is_finite() {
+                weight * (after / before - 1.0)
+            } else {
+                0.0
+            };
             // Longs (positive weight) pay a positive rate.
-            funding -= weight * panel.funding[[held, coin]];
+            let paid = -weight * panel.funding[[held, coin]];
+            price += moved;
+            funding += paid;
+            result.coin_profit[coin] += moved + paid;
         }
+        result.bar.push(held);
         result.price.push(price);
         result.funding.push(funding);
         result.turnover.push(turnover);
@@ -214,6 +235,7 @@ pub fn run(
                 let ic = rank_correlation(&predicted, &realised);
                 if ic.is_finite() {
                     result.ic.push(ic);
+                    result.ic_bar.push(held);
                 }
             }
         }
@@ -222,6 +244,9 @@ pub fn run(
     // Closing the last portfolio is a trade too.
     if let Some(last) = result.turnover.last_mut() {
         *last += weights.iter().map(|w| w.abs()).sum::<f64>();
+        for (traded, weight) in result.coin_turnover.iter_mut().zip(&weights) {
+            *traded += weight.abs();
+        }
     }
     result
 }
@@ -260,6 +285,28 @@ pub struct Summary {
 }
 
 impl Backtest {
+    /// The part of the record whose held bar passes `keep`, for example
+    /// one calendar year. The per-coin totals are not split by time and
+    /// come back empty.
+    pub fn period(&self, keep: impl Fn(usize) -> bool) -> Backtest {
+        let mut part = Backtest::default();
+        for (i, &bar) in self.bar.iter().enumerate() {
+            if keep(bar) {
+                part.bar.push(bar);
+                part.price.push(self.price[i]);
+                part.funding.push(self.funding[i]);
+                part.turnover.push(self.turnover[i]);
+            }
+        }
+        for (&ic, &bar) in self.ic.iter().zip(&self.ic_bar) {
+            if keep(bar) {
+                part.ic.push(ic);
+                part.ic_bar.push(bar);
+            }
+        }
+        part
+    }
+
     /// Profit per bar after paying `cost_bps` on everything traded.
     pub fn net(&self, cost_bps: f64) -> Vec<f64> {
         (0..self.price.len())

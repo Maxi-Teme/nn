@@ -352,6 +352,11 @@ unit traded before trading costs. Compare it with what a trade really
 costs you: about half the spread on a zero-fee venue (well under 1 bp for
 Bitcoin, several bp for small coins), 4.5 bp as a taker on Hyperliquid.
 
+Two more tables show where the profit comes from: by year (an edge
+that shrinks every year is being competed away) and by how heavily a
+coin trades (only profit in heavily traded coins, where spreads are
+narrow, can actually be collected).
+
 Rules that keep you from fooling yourself:
 
 - The network has to beat ridge regression and the fixed rules. Often it

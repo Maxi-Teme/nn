@@ -442,6 +442,15 @@ fn backtest_counts_price_funding_and_costs() {
     assert!((summary.breakeven_bps - (-0.005 / 4.0 * 1e4)).abs() < 1e-9);
     assert!((summary.turnover - 2.0).abs() < 1e-12);
 
+    // Per coin: A earned 5% and paid 0.5% funding, B lost 5%; each coin
+    // was opened, flipped and closed.
+    assert!(close_to(&result.coin_profit, &[0.045, -0.05]));
+    assert!(close_to(&result.coin_turnover, &[2.0, 2.0]));
+    assert_eq!(result.bar, [1, 2]);
+    let second = result.period(|bar| bar == 2);
+    assert!(close_to(&second.price, &[-0.05]));
+    assert!(close_to(&second.turnover, &[3.0]));
+
     // Moving half of the way trades half as much at first.
     let slow = backtest::run(
         &panel,

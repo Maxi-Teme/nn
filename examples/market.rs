@@ -325,6 +325,16 @@ fn main() {
         }
     }
 
+    // Where does it come from? By year, and by how heavily a coin trades.
+    let network = run(3, 1.0);
+    let subject = if network.turnover.iter().sum::<f64>() > 0.0 {
+        ("network", network)
+    } else {
+        ("ridge", run(2, 1.0))
+    };
+    print_by_year(subject.0, &subject.1, cost_bps, &panel);
+    print_by_liquidity(subject.0, &subject.1, &panel, tested.clone());
+
     if let Some(ridge) = last_ridge {
         let mut weights: Vec<(&String, f64)> =
             dataset.feature_names.iter().zip(ridge.weights).collect();
@@ -344,6 +354,8 @@ fn main() {
          of a percent of\n  the money in positions. IC and profit can \
          disagree: IC counts every bar the\n  same, profit is dominated \
          by the bars with big moves.\n\
+         - By liquidity: profit and turnover are each group's share of \
+         the total.\n\
          - break-even: profit before costs per unit traded. It must \
          exceed what a trade\n  really costs you: about half the spread \
          on a zero-fee venue, 4.5 bp as a\n  taker on Hyperliquid."
@@ -369,6 +381,95 @@ fn to_f64(column: &Array2<Float>) -> Vec<f64> {
 fn add(sum: &mut [f64], part: &[f64]) {
     for (s, p) in sum.iter_mut().zip(part) {
         *s += p;
+    }
+}
+
+/// One row per calendar year: an edge that shrinks every year is being
+/// competed away.
+fn print_by_year(name: &str, result: &Backtest, cost_bps: f64, panel: &Panel) {
+    println!("\nBy year ({name})");
+    println!(
+        "{:<6} {:>7} {:>6} {:>9} {:>9} {:>10} {:>8}",
+        "year", "IC", "t(IC)", "gross bp", "turnover", "break-even", "net/year",
+    );
+    let year_of = |bar: usize| panel.date(bar)[..4].to_owned();
+    let mut years: Vec<String> =
+        result.bar.iter().map(|&bar| year_of(bar)).collect();
+    years.dedup();
+    for year in years {
+        let s = result
+            .period(|bar| year_of(bar) == year)
+            .summary(cost_bps, panel.bars_per_year());
+        println!(
+            "{:<6} {:>7.4} {:>6.1} {:>9.3} {:>9.2} {:>7.2} bp {:>7.1}%",
+            year,
+            s.ic,
+            s.ic_t,
+            s.gross_bp,
+            s.turnover,
+            s.breakeven_bps,
+            s.net_annual * 100.0,
+        );
+    }
+}
+
+/// The coins in three groups by traded volume. Heavily traded coins have
+/// the narrowest spreads, so profit that sits there is the profit that
+/// can actually be collected.
+fn print_by_liquidity(
+    name: &str,
+    result: &Backtest,
+    panel: &Panel,
+    bars: std::ops::Range<usize>,
+) {
+    // Mean traded value per bar of every coin over the tested bars.
+    let mut coins: Vec<(usize, f64)> = (0..panel.n_coins())
+        .map(|coin| {
+            let traded: Vec<f64> = panel
+                .quote_volume
+                .slice(s![bars.clone(), coin])
+                .iter()
+                .copied()
+                .filter(|v| v.is_finite())
+                .collect();
+            let mean = traded.iter().sum::<f64>() / traded.len().max(1) as f64;
+            (coin, mean)
+        })
+        .collect();
+    coins.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let total: f64 = result.coin_profit.iter().sum();
+
+    println!(
+        "\nBy liquidity ({name}): coins sorted by traded value per bar, in \
+         thirds"
+    );
+    println!(
+        "{:<13} {:>12} {:>9} {:>9} {:>10}  coins",
+        "group", "traded/bar", "profit", "turnover", "break-even",
+    );
+    let third = coins.len().div_ceil(3).max(1);
+    let labels = ["most traded", "middle", "least traded"];
+    for (group, label) in coins.chunks(third).zip(labels) {
+        let sum = |values: &[f64]| -> f64 {
+            group.iter().map(|&(coin, _)| values[coin]).sum()
+        };
+        let (profit, traded) =
+            (sum(&result.coin_profit), sum(&result.coin_turnover));
+        let volume =
+            group.iter().map(|&(_, v)| v).sum::<f64>() / group.len() as f64;
+        let names: Vec<&str> = group
+            .iter()
+            .map(|&(coin, _)| panel.symbols[coin].trim_end_matches("USDT"))
+            .collect();
+        println!(
+            "{:<13} {:>10.1} M {:>8.0}% {:>8.0}% {:>7.2} bp  {}",
+            label,
+            volume / 1e6,
+            100.0 * profit / total,
+            100.0 * traded / result.coin_turnover.iter().sum::<f64>(),
+            profit / traded * 1e4,
+            names.join(" "),
+        );
     }
 }
 
