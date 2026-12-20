@@ -66,6 +66,7 @@ fn synthetic_panel(bars: usize, coins: usize, signal: f64, seed: u64) -> Panel {
                 candles,
                 funding: Vec::new(),
                 positioning: Vec::new(),
+                premium: Vec::new(),
             }
         })
         .collect();
@@ -140,12 +141,15 @@ fn panel_aligns_coins_and_funding() {
                     (3 * HOUR_MS, [120.0, f64::NAN, 2.2]),
                     (9 * HOUR_MS, [1.0, 1.0, 1.0]),
                 ],
+                // The premium at the close of bars 0 and 2.
+                premium: vec![(0, 0.0004), (2 * HOUR_MS, -0.0002)],
             },
             CoinHistory {
                 symbol: "B".into(),
                 candles: candles(&[2, 3]),
                 funding: Vec::new(),
                 positioning: Vec::new(),
+                premium: Vec::new(),
             },
         ],
         HOUR_MS,
@@ -172,6 +176,12 @@ fn panel_aligns_coins_and_funding() {
     assert_eq!(positioning.open_interest[[3, 0]], 120.0);
     assert!(positioning.top_traders[[3, 0]].is_nan());
     assert!(positioning.accounts.column(1).iter().all(|v| v.is_nan()));
+
+    let premium = panel.premium.as_ref().unwrap();
+    assert_eq!(premium[[0, 0]], 0.0004);
+    assert!(premium[[1, 0]].is_nan());
+    assert_eq!(premium[[2, 0]], -0.0002);
+    assert!(premium.column(1).iter().all(|v| v.is_nan()));
 }
 
 #[test]
@@ -404,6 +414,38 @@ fn positioning_signals_compare_coins() {
     assert_eq!(at(100, 1, "top_traders"), 0.0);
     // The basic columns do not care.
     assert_eq!(dataset.x.slice(s![.., ..15]), without.x.slice(s![.., ..15]));
+
+    // The premium group: coin 2 trades 8 basis points above its coin
+    // from bar 90 on, the other five at par.
+    let mut premium = Array2::zeros((200, 6));
+    premium.slice_mut(s![90.., 2]).fill(0.0008);
+    panel.premium = Some(premium);
+    let dataset = build_dataset(
+        &panel,
+        &FeatureConfig {
+            groups: vec![FeatureGroup::Premium],
+            ..config
+        },
+    );
+    let at = |bar: usize, coin: usize, name: &str| {
+        let column = dataset
+            .feature_names
+            .iter()
+            .position(|n| n == name)
+            .unwrap();
+        let row = dataset
+            .rows(&(bar..bar + 1))
+            .find(|&row| dataset.coin[row] == coin)
+            .unwrap();
+        wide(dataset.x[[row, column]])
+    };
+    // 8 bp are 2 units; relative to the average of six coins 5/6 of it.
+    assert!(close(at(95, 2, "premium"), 2.0 * 5.0 / 6.0));
+    assert!(close(at(95, 0, "premium"), -2.0 / 6.0));
+    // Six of the last twelve bars had the premium.
+    assert!(close(at(95, 2, "premium_short"), 1.0 * 5.0 / 6.0));
+    assert!(close(at(95, 2, "premium_long"), 0.25 * 5.0 / 6.0));
+    assert_eq!(at(80, 2, "premium"), 0.0);
 }
 
 /// Which coins have a sample is part of "not seeing the future": a coin
@@ -901,6 +943,7 @@ fn backtest_counts_price_funding_and_costs() {
         funding: table([[0.0, 0.0], [0.01, 0.0], [0.0, 0.0]]),
         last_funding: Array2::zeros((3, 2)),
         positioning: None,
+        premium: None,
     };
     let sigma = Array2::from_elem((3, 2), 0.01);
     // Bar 0: long A, short B. Bar 1: the opposite.
@@ -1005,6 +1048,7 @@ fn backtest_holds_a_coin_until_it_stops_trading() {
         funding: Array2::zeros((4, 3)),
         last_funding: Array2::zeros((4, 3)),
         positioning: None,
+        premium: None,
     };
     let sigma = Array2::from_elem((4, 3), 0.01);
     // The model likes C: weights -0.25, -0.25, +0.5. It keeps saying so

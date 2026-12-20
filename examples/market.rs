@@ -37,10 +37,11 @@
 //! On top of the basic signals (the last hours to a week of price,
 //! volume and funding) come optional groups: `slow` (the last one to
 //! three months, coin age), `risk` (how wild, how heavily traded, how
-//! tied to the market a coin is) and `positioning` (open interest and
+//! tied to the market a coin is), `positioning` (open interest and
 //! long/short ratios, if `download_market_data.py --metrics` has fetched
-//! them). `--signals none` or `--signals slow,risk` leaves groups out,
-//! to see what each is worth.
+//! them) and `premium` (the perpetual against the coin's own price, with
+//! `--premium`). `--signals none` or `--signals slow,risk` leaves groups
+//! out, to see what each is worth.
 //!
 //! `--holdout-days` leaves the most recent days out of everything. Use it
 //! while you try ideas, and run without it once at the very end.
@@ -195,10 +196,17 @@ fn main() {
     // `--signals`: optional groups of signals on top of the basic ones
     // (`none` for the basic ones alone). `auto` takes slow and risk, and
     // positioning if the folder has `<SYMBOL>.metrics.csv` files.
-    let signals = match (signals.as_str(), &panel.positioning) {
-        ("auto", Some(_)) => "slow,risk,positioning",
-        ("auto", None) => "slow,risk",
-        (given, _) => given,
+    let signals = if signals == "auto" {
+        let mut names = vec!["slow", "risk"];
+        if panel.positioning.is_some() {
+            names.push("positioning");
+        }
+        if panel.premium.is_some() {
+            names.push("premium");
+        }
+        names.join(",")
+    } else {
+        signals
     };
     let groups: Vec<FeatureGroup> = signals
         .split(',')
@@ -207,8 +215,8 @@ fn main() {
         .map(|name| {
             FeatureGroup::parse(name).unwrap_or_else(|| {
                 eprintln!(
-                    "--signals knows slow, risk, positioning, auto and \
-                     none, not {name}"
+                    "--signals knows slow, risk, positioning, premium, \
+                     auto and none, not {name}"
                 );
                 std::process::exit(1);
             })
@@ -242,6 +250,15 @@ fn main() {
                 std::process::exit(1);
             }
         }
+    }
+    if groups.contains(&FeatureGroup::Premium) && panel.premium.is_none() {
+        eprintln!(
+            "--signals premium needs <SYMBOL>.premium.csv files in {}:\nrun \
+             `uv run scripts/download_market_data.py --symbols all \
+             --premium` first",
+            dir.display()
+        );
+        std::process::exit(1);
     }
     println!("signals: basic{}", {
         let names: Vec<String> = groups

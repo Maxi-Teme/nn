@@ -146,15 +146,22 @@ pub enum FeatureGroup {
     /// [`Positioning`](super::Positioning); without it every coin counts
     /// as average.
     Positioning,
+    /// How far the perpetual trades above or below the coin's own price
+    /// now and on average over the last day and week. A perpetual far
+    /// above its coin is one that eager buyers have pushed there. Needs
+    /// a panel with [`Panel::premium`].
+    Premium,
 }
 
 impl FeatureGroup {
-    /// The group called `name` (`slow`, `risk`, `positioning`).
+    /// The group called `name` (`slow`, `risk`, `positioning`,
+    /// `premium`).
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "slow" => Some(Self::Slow),
             "risk" => Some(Self::Risk),
             "positioning" => Some(Self::Positioning),
+            "premium" => Some(Self::Premium),
             _ => None,
         }
     }
@@ -187,6 +194,7 @@ impl FeatureGroup {
                 "accounts",
                 "accounts_change",
             ],
+            Self::Premium => &["premium", "premium_short", "premium_long"],
         }
     }
 }
@@ -573,6 +581,22 @@ fn group_features(
                         row[3] = top_traders[t].ln();
                         row[4] = accounts[t].ln();
                         row[5] = (accounts[t] / accounts[t - short]).ln();
+                    }
+                }
+            }
+            FeatureGroup::Premium => {
+                if let Some(premium) = &panel.premium {
+                    // In units of 4 basis points, so that an ordinary
+                    // premium is a number around 1.
+                    const SCALE: f64 = 2500.0;
+                    let premium = column(premium);
+                    let premium_short = rolling_sum(&premium, short);
+                    let premium_long = rolling_sum(&premium, long);
+                    for t in long..bars {
+                        let row = &mut out[t * width + offset..];
+                        row[0] = SCALE * premium[t];
+                        row[1] = SCALE * premium_short[t] / short as f64;
+                        row[2] = SCALE * premium_long[t] / long as f64;
                     }
                 }
             }

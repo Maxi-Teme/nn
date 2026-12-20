@@ -64,6 +64,18 @@ per hour with the last reading of that hour:
 | open_interest    | open contracts, in coins                             |
 | top_trader_ratio | long/short ratio of the positions of the largest accounts |
 | account_ratio    | accounts that are long per account that is short     |
+
+`--premium` fetches the premium index the same way (monthly files, so
+only about as many as the candles: 20 000 files, 400 MB, 10 to 30
+minutes for `--symbols all`):
+
+    uv run scripts/download_market_data.py --symbols all --premium \
+        --no-checksum --jobs 16
+
+The premium is how far the perpetual trades above (+) or below (-) the
+price of the coin itself, as a fraction. The result is
+`<SYMBOL>.premium.csv` with `time_ms, premium`: the value at the close of
+every hourly bar.
 """
 
 from __future__ import annotations
@@ -349,6 +361,33 @@ def build_metrics(symbol: str, args: argparse.Namespace) -> str:
     return f"{symbol}: {len(keys)} days of positioning, {len(hours)} hours"
 
 
+def build_premium(symbol: str, args: argparse.Namespace) -> str:
+    prefix = (
+        f"data/futures/um/monthly/premiumIndexKlines/{symbol}/{args.interval}/"
+    )
+    keys = sorted(
+        key
+        for key in list_keys(args.list_url, prefix)
+        if key.endswith(".zip") and month_of(key) >= args.start
+    )
+    if not keys:
+        return f"{symbol}: no premium index in the archive"
+    if args.dry_run:
+        return f"{symbol}: {len(keys)} premium index files"
+    premium: dict[int, str] = {}
+    for key in keys:
+        for row in rows_of(download(args.base_url, key, args.checksum)):
+            # open_time, open, high, low, close, ...: the premium at the
+            # start, the extremes and the end of the bar.
+            premium[to_ms(row[0])] = row[4]
+    out_dir = OUT / args.out_name
+    with open(out_dir / f"{symbol}.premium.csv", "w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(["time_ms", "premium"])
+        writer.writerows((time, premium[time]) for time in sorted(premium))
+    return f"{symbol}: {len(premium)} hours of premium index"
+
+
 def not_crypto() -> set[str]:
     """The perpetuals that do not follow a coin, as the example lists
     them; their positioning is not needed."""
@@ -426,10 +465,16 @@ def main() -> None:
         help="with --symbols all --metrics: only coins that were among "
         "this many most traded of some month",
     )
+    parser.add_argument(
+        "--premium",
+        action="store_true",
+        help="fetch the premium index (perpetual against the coin's own "
+        "price) for coins whose candles are already downloaded",
+    )
     args = parser.parse_args()
 
     everything = args.symbols.strip().lower() == "all"
-    if everything and args.metrics:
+    if everything and (args.metrics or args.premium):
         symbols = []  # chosen below, from the candles already there
     elif everything:
         symbols = list_symbols(args.list_url)
@@ -443,18 +488,25 @@ def main() -> None:
     suffix = "-all" if everything else ""
     args.out_name = f"binance-{args.interval}{suffix}"
     build = build_symbol
-    if args.metrics:
-        build = build_metrics
+    if args.metrics or args.premium:
+        build = build_metrics if args.metrics else build_premium
         out_dir = OUT / args.out_name
-        have = {p.name.removesuffix(".csv") for p in out_dir.glob("*.csv")}
-        if everything:
+        have = sorted(
+            name
+            for name in (p.name.removesuffix(".csv") for p in out_dir.glob("*.csv"))
+            if "." not in name
+        )
+        if everything and args.metrics:
             symbols = most_traded(out_dir, args.metrics_top)
             print(
                 f"{len(symbols)} coins were among the {args.metrics_top} "
                 "most traded of some month",
                 flush=True,
             )
-        symbols = [symbol for symbol in symbols if symbol in have]
+        elif everything:
+            skipped = not_crypto()
+            symbols = [name for name in have if name not in skipped]
+        symbols = [symbol for symbol in symbols if symbol in set(have)]
         if not symbols:
             sys.exit(f"no candles in {out_dir}: download those first")
     failed = False

@@ -48,6 +48,10 @@ pub struct Panel {
     pub last_funding: Array2<f64>,
     /// Who holds what, if the coins came with that record.
     pub positioning: Option<Positioning>,
+    /// The premium at the close of the bar, if the coins came with it:
+    /// how far the perpetual trades above (+) or below (-) the price of
+    /// the coin itself, as a fraction. `NaN` where unknown.
+    pub premium: Option<Array2<f64>>,
 }
 
 /// How traders are positioned, per bar and coin: the latest reading
@@ -86,11 +90,15 @@ pub struct CoinHistory {
     pub candles: Candles,
     pub funding: Vec<(i64, f64)>,
     pub positioning: Vec<(i64, [f64; 3])>,
+    /// The premium per bar as `(open time in ms, premium at the close)`,
+    /// which may be empty.
+    pub premium: Vec<(i64, f64)>,
 }
 
 impl CoinHistory {
-    /// Reads `<symbol>.csv` from `dir`, and `<symbol>.funding.csv` and
-    /// `<symbol>.metrics.csv` next to it if they are there.
+    /// Reads `<symbol>.csv` from `dir`, and `<symbol>.funding.csv`,
+    /// `<symbol>.metrics.csv` and `<symbol>.premium.csv` next to it if
+    /// they are there.
     pub fn read(dir: &Path, symbol: &str) -> io::Result<Self> {
         let optional = |suffix: &str| -> io::Result<Option<String>> {
             let path = dir.join(format!("{symbol}.{suffix}.csv"));
@@ -107,11 +115,17 @@ impl CoinHistory {
             Some(text) => parse_positioning(&text)?,
             None => Vec::new(),
         };
+        // Same layout as a funding file: a time and one number.
+        let premium = match optional("premium")? {
+            Some(text) => parse_funding(&text)?,
+            None => Vec::new(),
+        };
         Ok(Self {
             symbol: symbol.to_owned(),
             candles,
             funding,
             positioning,
+            premium,
         })
     }
 }
@@ -229,8 +243,8 @@ pub fn candle_files(dir: &Path) -> io::Result<Vec<String>> {
         .filter_map(|entry| entry.ok())
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter_map(|name| name.strip_suffix(".csv").map(str::to_owned))
-        // `<SYMBOL>.funding.csv` and `<SYMBOL>.metrics.csv` go with a
-        // candle file; they are not coins.
+        // `<SYMBOL>.funding.csv`, `<SYMBOL>.metrics.csv` and the like go
+        // with a candle file; they are not coins.
         .filter(|name| !name.contains('.'))
         .collect();
     names.sort();
@@ -274,6 +288,10 @@ impl Panel {
                     top_traders: nan(),
                     accounts: nan(),
                 }),
+            premium: parts
+                .iter()
+                .any(|part| !part.premium.is_empty())
+                .then(nan),
         };
 
         for (coin, part) in parts.iter().enumerate() {
@@ -342,6 +360,18 @@ impl Panel {
                     positioning.open_interest[at] = open_interest;
                     positioning.top_traders[at] = top_traders;
                     positioning.accounts[at] = accounts;
+                }
+            }
+            if let Some(premium) = &mut panel.premium {
+                for &(time, value) in &part.premium {
+                    let since_start = time - start_ms;
+                    if since_start >= 0
+                        && since_start % step_ms == 0
+                        && since_start / step_ms < bars as i64
+                    {
+                        premium[[(since_start / step_ms) as usize, coin]] =
+                            value;
+                    }
                 }
             }
         }

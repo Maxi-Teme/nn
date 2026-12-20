@@ -339,7 +339,7 @@ minutes.
 | `--horizon` | 1 | bars a prediction is held |
 | `--delay` | 0 | bars between prediction and trade; 1 is a harsh check |
 | `--cost-bps` | 1.0 | cost per unit traded, in hundredths of a percent |
-| `--signals` | auto | optional signal groups on top of the basic ones: `slow` (last one to three months, coin age), `risk` (how wild, how heavily traded, how tied to the market), `positioning` (open interest, long/short ratios; needs step 5). `auto` takes every group the folder has data for, `none` the basic ones alone |
+| `--signals` | auto | optional signal groups on top of the basic ones: `slow` (last one to three months, coin age), `risk` (how wild, how heavily traded, how tied to the market), `positioning` (open interest, long/short ratios) and `premium` (perpetual against the coin's own price), both from step 5. `auto` takes every group the folder has data for, `none` the basic ones alone |
 | `--target` | total | what the models learn to predict: `total` is the price change minus the funding paid while holding, `price` the price change alone |
 | `--holdout-days` | 0 | most recent days kept out of everything |
 | `--train-days`, `--validation-days`, `--test-days` | 365, 60, 60 | fold layout |
@@ -435,6 +435,19 @@ signals: the change in open interest over a day and a week, open
 interest against daily trading, the lean of large accounts and of the
 crowd, and how the crowd's lean changed. `--signals slow,risk` runs
 without them, to see what they are worth.
+
+The premium index is a second, much smaller download:
+
+```sh
+uv run scripts/download_market_data.py --symbols all --premium --no-checksum --jobs 16
+```
+
+It says how far each perpetual trades above or below the price of the
+coin itself, at the close of every hour (about 20 000 files, 400 MB,
+10 to 30 minutes). Funding is computed from this premium but capped and
+paid hours later; the premium itself shows the pressure as it is now.
+It adds three signals: the premium now and its average over the last
+day and week.
 
 Rules that keep you from fooling yourself:
 
