@@ -141,14 +141,20 @@ pub enum FeatureGroup {
     /// What kind of coin it is right now: wild or calm, heavily or
     /// thinly traded, moving with the market or on its own.
     Risk,
+    /// Who holds what: open interest and the long/short ratios of large
+    /// accounts and of all accounts. Needs a panel with
+    /// [`Positioning`](super::Positioning); without it every coin counts
+    /// as average.
+    Positioning,
 }
 
 impl FeatureGroup {
-    /// The group called `name` (`slow`, `risk`).
+    /// The group called `name` (`slow`, `risk`, `positioning`).
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "slow" => Some(Self::Slow),
             "risk" => Some(Self::Risk),
+            "positioning" => Some(Self::Positioning),
             _ => None,
         }
     }
@@ -172,6 +178,14 @@ impl FeatureGroup {
                 "own_ret_long",
                 "max_jump",
                 "skew",
+            ],
+            Self::Positioning => &[
+                "oi_change_short",
+                "oi_change_long",
+                "oi_to_volume",
+                "top_traders",
+                "accounts",
+                "accounts_change",
             ],
         }
     }
@@ -533,6 +547,33 @@ fn group_features(
                     // Lopsidedness of the week's moves: positive if the
                     // big ones were up.
                     row[6] = third[t] / (long as f64 * s.powi(3));
+                }
+            }
+            FeatureGroup::Positioning => {
+                if let Some(positioning) = &panel.positioning {
+                    let open_interest = column(&positioning.open_interest);
+                    let accounts = column(&positioning.accounts);
+                    let top_traders = column(&positioning.top_traders);
+                    let volume_long = rolling_sum(&volume, long);
+                    for t in long..bars {
+                        let row = &mut out[t * width + offset..];
+                        // Are positions being opened or closed? A price
+                        // move on rising open interest is new money; on
+                        // falling open interest it is people giving up.
+                        let now = open_interest[t];
+                        row[0] = (now / open_interest[t - short]).ln();
+                        row[1] = (now / open_interest[t - long]).ln();
+                        // Open positions in short windows of trading:
+                        // how long it would take everybody to get out.
+                        let traded =
+                            volume_long[t] / long as f64 * short as f64;
+                        row[2] = (now * close[t] / traded).ln();
+                        // Which way the large accounts and the crowd
+                        // lean, and whether the crowd has been piling in.
+                        row[3] = top_traders[t].ln();
+                        row[4] = accounts[t].ln();
+                        row[5] = (accounts[t] / accounts[t - short]).ln();
+                    }
                 }
             }
         }

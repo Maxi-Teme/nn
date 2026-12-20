@@ -52,8 +52,8 @@ pub use features::{
     build_dataset, build_dataset_for,
 };
 pub use panel::{
-    Candles, CoinHistory, HOUR_MS, Panel, candle_files, format_time,
-    parse_candles, parse_funding,
+    Candles, CoinHistory, HOUR_MS, Panel, Positioning, candle_files,
+    format_time, parse_candles, parse_funding, parse_positioning,
 };
 pub use regressor::{Epoch, Regressor, TrainConfig, train};
 pub use ridge::Ridge;

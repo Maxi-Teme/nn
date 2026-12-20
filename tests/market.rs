@@ -12,6 +12,7 @@ use nn::market::{
     build_dataset, build_dataset_for, format_time, load_universe, not_crypto,
     parse_candles, parse_funding, top_by_volume, train,
 };
+use nn::market::{Positioning, parse_positioning};
 
 /// A small deterministic random generator (xorshift), so the synthetic
 /// markets are the same on every run.
@@ -64,6 +65,7 @@ fn synthetic_panel(bars: usize, coins: usize, signal: f64, seed: u64) -> Panel {
                 symbol: format!("COIN{coin}"),
                 candles,
                 funding: Vec::new(),
+                positioning: Vec::new(),
             }
         })
         .collect();
@@ -130,11 +132,20 @@ fn panel_aligns_coins_and_funding() {
                     (2 * HOUR_MS + 3, 0.001),
                     (3 * HOUR_MS + HOUR_MS / 2, -0.002),
                 ],
+                // Two readings in bar 1 (the later one stays), one in
+                // bar 3 without a top trader ratio, one after the end.
+                positioning: vec![
+                    (HOUR_MS, [100.0, 1.5, 2.0]),
+                    (HOUR_MS + 55 * 60_000, [110.0, 1.6, 2.1]),
+                    (3 * HOUR_MS, [120.0, f64::NAN, 2.2]),
+                    (9 * HOUR_MS, [1.0, 1.0, 1.0]),
+                ],
             },
             CoinHistory {
                 symbol: "B".into(),
                 candles: candles(&[2, 3]),
                 funding: Vec::new(),
+                positioning: Vec::new(),
             },
         ],
         HOUR_MS,
@@ -151,6 +162,34 @@ fn panel_aligns_coins_and_funding() {
     assert_eq!(panel.last_funding[[2, 0]], 0.001);
     assert_eq!(panel.last_funding[[3, 0]], -0.002);
     assert!(panel.last_funding.column(1).iter().all(|v| v.is_nan()));
+
+    let positioning = panel.positioning.as_ref().unwrap();
+    assert!(positioning.open_interest[[0, 0]].is_nan());
+    assert_eq!(positioning.open_interest[[1, 0]], 110.0);
+    assert_eq!(positioning.top_traders[[1, 0]], 1.6);
+    assert_eq!(positioning.accounts[[1, 0]], 2.1);
+    assert!(positioning.open_interest[[2, 0]].is_nan());
+    assert_eq!(positioning.open_interest[[3, 0]], 120.0);
+    assert!(positioning.top_traders[[3, 0]].is_nan());
+    assert!(positioning.accounts.column(1).iter().all(|v| v.is_nan()));
+}
+
+#[test]
+fn positioning_files_parse() {
+    // As the exchange writes them: empty where nothing was recorded, and
+    // zero open interest in its own notation.
+    let text = "time_ms,open_interest,top_trader_ratio,account_ratio\n\
+                1646708400000,54339.60000000,,2.21875\n\
+                1652414400000,0E-8,1.5,\n";
+    let readings = parse_positioning(text).unwrap();
+    assert_eq!(readings.len(), 2);
+    assert_eq!(readings[0].0, 1_646_708_400_000);
+    assert_eq!(readings[0].1[0], 54339.6);
+    assert!(readings[0].1[1].is_nan());
+    assert_eq!(readings[0].1[2], 2.21875);
+    assert_eq!(readings[1].1[0], 0.0);
+    assert!(readings[1].1[2].is_nan());
+    assert!(parse_positioning("1,abc,1,1\n").is_err());
 }
 
 // ----------------------------------------------------------- features
@@ -298,6 +337,73 @@ fn signal_groups_are_built_from_the_past_only() {
         dataset.x.slice(s![later.clone(), 15..28]),
         after.x.slice(s![later, 15..28])
     );
+}
+
+/// Positioning signals: open interest and long/short ratios, relative
+/// to the other coins, and "average" where a coin has no record.
+#[test]
+fn positioning_signals_compare_coins() {
+    let config = FeatureConfig {
+        long_window: 48,
+        short_window: 12,
+        slow_window: 60,
+        groups: vec![FeatureGroup::Positioning],
+        ..FeatureConfig::default()
+    };
+    let mut panel = synthetic_panel(200, 6, 0.0, 13);
+    // Without a record all six columns are zero.
+    let without = build_dataset(&panel, &config);
+    assert_eq!(without.n_features(), 15 + 6 + 10);
+    assert!(without.x.slice(s![.., 15..21]).iter().all(|&v| v == 0.0));
+
+    // Every coin has 1000 contracts open and two longs per short, except:
+    // coin 0 doubled its open interest from bar 95 on, and coin 5 has no
+    // record at all.
+    let mut open_interest = Array2::from_elem((200, 6), 1000.0);
+    open_interest.slice_mut(s![95.., 0]).fill(2000.0);
+    open_interest.column_mut(5).fill(f64::NAN);
+    let mut accounts = Array2::from_elem((200, 6), 2.0);
+    accounts.column_mut(1).fill(4.0);
+    accounts.column_mut(5).fill(f64::NAN);
+    panel.positioning = Some(Positioning {
+        open_interest,
+        top_traders: Array2::from_elem((200, 6), f64::NAN),
+        accounts,
+    });
+    let dataset = build_dataset(&panel, &config);
+    let at = |bar: usize, coin: usize, name: &str| {
+        let column = dataset
+            .feature_names
+            .iter()
+            .position(|n| n == name)
+            .unwrap();
+        let row = dataset
+            .rows(&(bar..bar + 1))
+            .find(|&row| dataset.coin[row] == coin)
+            .unwrap();
+        wide(dataset.x[[row, column]])
+    };
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-5;
+    // At bar 100 coin 0's open interest is twice that of 12 bars ago;
+    // the other four with a record did not change. Relative to the
+    // average of the five, coin 0 is 4/5 of ln 2 up and the others 1/5
+    // down. Coin 5 has no record and counts as average.
+    let doubled = 2f64.ln();
+    assert!(close(at(100, 0, "oi_change_short"), 0.8 * doubled));
+    assert!(close(at(100, 3, "oi_change_short"), -0.2 * doubled));
+    assert_eq!(at(100, 5, "oi_change_short"), 0.0);
+    // Twelve bars after the jump the short window no longer sees it, the
+    // long one still does.
+    assert!(close(at(110, 0, "oi_change_short"), 0.0));
+    assert!(close(at(110, 0, "oi_change_long"), 0.8 * doubled));
+    // The crowd is twice as long in coin 1 as in the other four.
+    assert!(close(at(100, 1, "accounts"), 0.8 * doubled));
+    assert!(close(at(100, 2, "accounts"), -0.2 * doubled));
+    assert_eq!(at(100, 2, "accounts_change"), 0.0);
+    // Nobody has a top trader ratio: the column is zero.
+    assert_eq!(at(100, 1, "top_traders"), 0.0);
+    // The basic columns do not care.
+    assert_eq!(dataset.x.slice(s![.., ..15]), without.x.slice(s![.., ..15]));
 }
 
 /// Which coins have a sample is part of "not seeing the future": a coin
@@ -794,6 +900,7 @@ fn backtest_counts_price_funding_and_costs() {
         // Coin A's longs pay 1% during bar 1.
         funding: table([[0.0, 0.0], [0.01, 0.0], [0.0, 0.0]]),
         last_funding: Array2::zeros((3, 2)),
+        positioning: None,
     };
     let sigma = Array2::from_elem((3, 2), 0.01);
     // Bar 0: long A, short B. Bar 1: the opposite.
@@ -897,6 +1004,7 @@ fn backtest_holds_a_coin_until_it_stops_trading() {
         taker_buy_quote: Array2::ones((4, 3)),
         funding: Array2::zeros((4, 3)),
         last_funding: Array2::zeros((4, 3)),
+        positioning: None,
     };
     let sigma = Array2::from_elem((4, 3), 0.01);
     // The model likes C: weights -0.25, -0.25, +0.5. It keeps saying so

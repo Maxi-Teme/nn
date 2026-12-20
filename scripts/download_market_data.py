@@ -43,20 +43,44 @@ which trades the most traded coins *as of each day*. The default list
 above is today's survivors, and a backtest on survivors alone flatters
 itself: the coins that collapsed are missing. `--symbols all --dry-run`
 only lists what would be fetched.
+
+`--metrics` fetches positioning data instead of candles, for coins whose
+candles are already there:
+
+    uv run scripts/download_market_data.py --symbols all --metrics \
+        --no-checksum --jobs 32
+
+That is Binance's 5-minute record of open interest (how many contracts
+are open) and of long/short ratios, from December 2021 on. It only comes
+as one file per coin and day, so it is many small files: with
+`--symbols all` the coins that were ever among the 60 most traded of a
+month (`--metrics-top`), about 300 coins, 270 000 files, 3 GB, around an
+hour. The result is `<SYMBOL>.metrics.csv` next to the candles, one row
+per hour with the last reading of that hour:
+
+| column           | meaning                                              |
+|------------------|------------------------------------------------------|
+| time_ms          | open time of the hourly bar the reading falls into   |
+| open_interest    | open contracts, in coins                             |
+| top_trader_ratio | long/short ratio of the positions of the largest accounts |
+| account_ratio    | accounts that are long per account that is short     |
 """
 
 from __future__ import annotations
 
 import argparse
+import calendar
 import csv
 import hashlib
+import http.client
 import io
 import re
 import sys
-import urllib.error
+import threading
+import time
 import urllib.parse
-import urllib.request
 import zipfile
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -89,23 +113,45 @@ NOT_COINS = {
 }
 
 
+# One open connection per thread and host: the positioning data is a
+# quarter of a million small files, and a new TLS handshake for each
+# would take longer than the files themselves.
+_connections = threading.local()
+
+
+def _connection(host: str, fresh: bool) -> http.client.HTTPSConnection:
+    pool = _connections.__dict__.setdefault("pool", {})
+    if fresh and host in pool:
+        pool.pop(host).close()
+    if host not in pool:
+        pool[host] = http.client.HTTPSConnection(host, timeout=60)
+    return pool[host]
+
+
 def fetch(url: str) -> bytes | None:
     """The body of `url`, or None if it does not exist."""
     # A few symbols have names outside ASCII, which a URL must escape.
-    url = urllib.parse.quote(url, safe=":/?&=")
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    for attempt in range(4):
+    parts = urllib.parse.urlsplit(urllib.parse.quote(url, safe=":/?&="))
+    path = parts.path + (f"?{parts.query}" if parts.query else "")
+    for attempt in range(5):
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
-                return response.read()
-        except urllib.error.HTTPError as error:
-            if error.code == 404:
-                return None
-            if attempt == 3:
+            connection = _connection(parts.netloc, fresh=attempt > 0)
+            connection.request("GET", path, headers={"User-Agent": USER_AGENT})
+            response = connection.getresponse()
+            body = response.read()
+        except (OSError, http.client.HTTPException):
+            # A dropped connection: wait a little and open a new one.
+            if attempt == 4:
                 raise
-        except (urllib.error.URLError, TimeoutError):
-            if attempt == 3:
-                raise
+            time.sleep(attempt)
+            continue
+        if response.status == 200:
+            return body
+        if response.status == 404:
+            return None
+        if attempt == 4:
+            raise RuntimeError(f"HTTP {response.status} for {url}")
+        time.sleep(attempt)
     return None
 
 
@@ -257,6 +303,93 @@ def build_symbol(symbol: str, args: argparse.Namespace) -> str:
     )
 
 
+def hour_of(timestamp: str) -> int:
+    """Open time in ms of the hourly bar that `YYYY-MM-DD HH:MM:SS` (UTC)
+    falls into."""
+    date, clock = timestamp.split(" ")
+    year, month, day = (int(part) for part in date.split("-"))
+    seconds = calendar.timegm((year, month, day, int(clock[:2]), 0, 0))
+    return seconds * 1000
+
+
+def build_metrics(symbol: str, args: argparse.Namespace) -> str:
+    prefix = f"data/futures/um/daily/metrics/{symbol}/"
+    keys = sorted(
+        key
+        for key in list_keys(args.list_url, prefix)
+        if key.endswith(".zip")
+    )
+    if not keys:
+        return f"{symbol}: no positioning data in the archive"
+    if args.dry_run:
+        return f"{symbol}: {len(keys)} daily positioning files"
+
+    # Per hour the latest reading: (time within the day, values).
+    hours: dict[int, tuple[str, list[str]]] = {}
+    for key in keys:
+        with zipfile.ZipFile(download(args.base_url, key, args.checksum)) as z:
+            text = z.read(z.namelist()[0]).decode()
+        for row in csv.reader(io.StringIO(text)):
+            # create_time, symbol, sum_open_interest,
+            # sum_open_interest_value, count_toptrader_long_short_ratio,
+            # sum_toptrader_long_short_ratio, count_long_short_ratio,
+            # sum_taker_long_short_vol_ratio
+            if len(row) < 7 or not row[0][:4].isdigit():
+                continue
+            hour = hour_of(row[0])
+            if hour not in hours or row[0] > hours[hour][0]:
+                hours[hour] = (row[0], [row[2], row[5], row[6]])
+    out_dir = OUT / args.out_name
+    with open(out_dir / f"{symbol}.metrics.csv", "w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(
+            "time_ms open_interest top_trader_ratio account_ratio".split()
+        )
+        writer.writerows([hour, *hours[hour][1]] for hour in sorted(hours))
+    return f"{symbol}: {len(keys)} days of positioning, {len(hours)} hours"
+
+
+def not_crypto() -> set[str]:
+    """The perpetuals that do not follow a coin, as the example lists
+    them; their positioning is not needed."""
+    path = Path("src/market/not_crypto.txt")
+    if not path.exists():
+        return set()
+    return {
+        f"{name}USDT"
+        for line in path.read_text().splitlines()
+        if not line.startswith("#")
+        for name in line.split()
+    }
+
+
+def most_traded(out_dir: Path, top: int) -> list[str]:
+    """The coins in `out_dir` that were among the `top` most traded of
+    any calendar month, by the candles already downloaded."""
+    monthly: dict[str, dict[str, float]] = defaultdict(dict)
+    skipped = not_crypto()
+    for path in sorted(out_dir.glob("*.csv")):
+        symbol = path.name.removesuffix(".csv")
+        if "." in symbol or symbol in skipped:
+            continue
+        volume: dict[str, float] = defaultdict(float)
+        with open(path, newline="") as file:
+            rows = csv.reader(file)
+            next(rows, None)
+            for row in rows:
+                # Months as days since 1970 // 30.44 would do; the exact
+                # calendar month costs nothing extra.
+                stamp = time.gmtime(int(row[0]) // 1000)
+                volume[f"{stamp.tm_year}-{stamp.tm_mon:02}"] += float(row[6])
+        for month, value in volume.items():
+            monthly[month][symbol] = value
+    chosen: set[str] = set()
+    for values in monthly.values():
+        ranked = sorted(values, key=values.get, reverse=True)
+        chosen.update(ranked[:top])
+    return sorted(chosen)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument(
@@ -280,10 +413,25 @@ def main() -> None:
         "--no-checksum", dest="checksum", action="store_false"
     )
     parser.add_argument("--jobs", type=int, default=8)
+    parser.add_argument(
+        "--metrics",
+        action="store_true",
+        help="fetch open interest and long/short ratios for coins whose "
+        "candles are already downloaded",
+    )
+    parser.add_argument(
+        "--metrics-top",
+        type=int,
+        default=60,
+        help="with --symbols all --metrics: only coins that were among "
+        "this many most traded of some month",
+    )
     args = parser.parse_args()
 
     everything = args.symbols.strip().lower() == "all"
-    if everything:
+    if everything and args.metrics:
+        symbols = []  # chosen below, from the candles already there
+    elif everything:
         symbols = list_symbols(args.list_url)
         print(f"{len(symbols)} USDT perpetuals in the archive", flush=True)
     else:
@@ -294,9 +442,24 @@ def main() -> None:
         ]
     suffix = "-all" if everything else ""
     args.out_name = f"binance-{args.interval}{suffix}"
+    build = build_symbol
+    if args.metrics:
+        build = build_metrics
+        out_dir = OUT / args.out_name
+        have = {p.name.removesuffix(".csv") for p in out_dir.glob("*.csv")}
+        if everything:
+            symbols = most_traded(out_dir, args.metrics_top)
+            print(
+                f"{len(symbols)} coins were among the {args.metrics_top} "
+                "most traded of some month",
+                flush=True,
+            )
+        symbols = [symbol for symbol in symbols if symbol in have]
+        if not symbols:
+            sys.exit(f"no candles in {out_dir}: download those first")
     failed = False
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = {s: pool.submit(build_symbol, s, args) for s in symbols}
+        futures = {s: pool.submit(build, s, args) for s in symbols}
         for symbol, future in futures.items():
             try:
                 print(future.result(), flush=True)

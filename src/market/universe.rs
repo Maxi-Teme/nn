@@ -28,9 +28,7 @@ use std::path::Path;
 use ndarray::Array2;
 
 use super::features::rolling_sum;
-use super::panel::{
-    CoinHistory, Panel, candle_files, parse_candles, parse_funding,
-};
+use super::panel::{CoinHistory, Panel, candle_files, parse_candles};
 
 /// How the universe is chosen.
 #[derive(Debug, Clone)]
@@ -184,21 +182,10 @@ pub fn load_universe(
     let chosen: Vec<usize> = (0..names.len())
         .filter(|&coin| member_all.column(coin).iter().any(|&m| m))
         .collect();
-    let mut parts = Vec::new();
-    for &coin in &chosen {
-        let name = &names[coin];
-        let funding_path = dir.join(format!("{name}.funding.csv"));
-        let funding = if funding_path.exists() {
-            parse_funding(&fs::read_to_string(funding_path)?)?
-        } else {
-            Vec::new()
-        };
-        parts.push(CoinHistory {
-            symbol: name.clone(),
-            candles: read(name)?,
-            funding,
-        });
-    }
+    let parts = chosen
+        .iter()
+        .map(|&coin| CoinHistory::read(dir, &names[coin]))
+        .collect::<io::Result<Vec<_>>>()?;
     if parts.is_empty() {
         return Err(invalid());
     }

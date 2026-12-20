@@ -35,10 +35,12 @@
 //! the price change alone.
 //!
 //! On top of the basic signals (the last hours to a week of price,
-//! volume and funding) come two optional groups: `slow` (the last one to
-//! three months, coin age) and `risk` (how wild, how heavily traded, how
-//! tied to the market a coin is). `--signals none` or `--signals slow`
-//! leaves groups out, to see what each is worth.
+//! volume and funding) come optional groups: `slow` (the last one to
+//! three months, coin age), `risk` (how wild, how heavily traded, how
+//! tied to the market a coin is) and `positioning` (open interest and
+//! long/short ratios, if `download_market_data.py --metrics` has fetched
+//! them). `--signals none` or `--signals slow,risk` leaves groups out,
+//! to see what each is worth.
 //!
 //! `--holdout-days` leaves the most recent days out of everything. Use it
 //! while you try ideas, and run without it once at the very end.
@@ -82,7 +84,7 @@ fn main() {
     let delay: usize = args.get("delay", 0);
     let cost_bps: f64 = args.get("cost-bps", 1.0);
     let target: String = args.get("target", "total".to_owned());
-    let signals: String = args.get("signals", "slow,risk".to_owned());
+    let signals: String = args.get("signals", "auto".to_owned());
     let train_days: usize = args.get("train-days", 365);
     let rolling_days: usize = args.get("rolling-days", 0);
     let validation_days: usize = args.get("validation-days", 60);
@@ -191,18 +193,67 @@ fn main() {
         }
     };
     // `--signals`: optional groups of signals on top of the basic ones
-    // (`none` for the basic ones alone).
+    // (`none` for the basic ones alone). `auto` takes slow and risk, and
+    // positioning if the folder has `<SYMBOL>.metrics.csv` files.
+    let signals = match (signals.as_str(), &panel.positioning) {
+        ("auto", Some(_)) => "slow,risk,positioning",
+        ("auto", None) => "slow,risk",
+        (given, _) => given,
+    };
     let groups: Vec<FeatureGroup> = signals
         .split(',')
         .map(str::trim)
         .filter(|name| !name.is_empty() && *name != "none")
         .map(|name| {
             FeatureGroup::parse(name).unwrap_or_else(|| {
-                eprintln!("--signals knows slow, risk and none, not {name}");
+                eprintln!(
+                    "--signals knows slow, risk, positioning, auto and \
+                     none, not {name}"
+                );
                 std::process::exit(1);
             })
         })
         .collect();
+    if groups.contains(&FeatureGroup::Positioning) {
+        match &panel.positioning {
+            Some(positioning) => {
+                let with_record = (0..panel.n_coins())
+                    .filter(|&coin| {
+                        positioning
+                            .open_interest
+                            .column(coin)
+                            .iter()
+                            .any(|v| v.is_finite())
+                    })
+                    .count();
+                println!(
+                    "positioning data (open interest, long/short ratios) \
+                     for {with_record} of {} coins",
+                    panel.n_coins()
+                );
+            }
+            None => {
+                eprintln!(
+                    "--signals positioning needs <SYMBOL>.metrics.csv files \
+                     in {}:\nrun `uv run scripts/download_market_data.py \
+                     --symbols all --metrics` first",
+                    dir.display()
+                );
+                std::process::exit(1);
+            }
+        }
+    }
+    println!("signals: basic{}", {
+        let names: Vec<String> = groups
+            .iter()
+            .map(|g| format!("{g:?}").to_lowercase())
+            .collect();
+        if names.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", names.join(", "))
+        }
+    });
     let features = FeatureConfig {
         horizon,
         delay,

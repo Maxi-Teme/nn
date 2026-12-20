@@ -339,7 +339,7 @@ minutes.
 | `--horizon` | 1 | bars a prediction is held |
 | `--delay` | 0 | bars between prediction and trade; 1 is a harsh check |
 | `--cost-bps` | 1.0 | cost per unit traded, in hundredths of a percent |
-| `--signals` | slow,risk | optional signal groups on top of the basic ones: `slow` (last one to three months, coin age), `risk` (how wild, how heavily traded, how tied to the market); `none` for the basic ones alone |
+| `--signals` | auto | optional signal groups on top of the basic ones: `slow` (last one to three months, coin age), `risk` (how wild, how heavily traded, how tied to the market), `positioning` (open interest, long/short ratios; needs step 5). `auto` takes every group the folder has data for, `none` the basic ones alone |
 | `--target` | total | what the models learn to predict: `total` is the price change minus the funding paid while holding, `price` the price change alone |
 | `--holdout-days` | 0 | most recent days kept out of everything |
 | `--train-days`, `--validation-days`, `--test-days` | 365, 60, 60 | fold layout |
@@ -414,6 +414,27 @@ Two things this test is careful about:
   `src/market/not_crypto.txt` lists them (put together by hand, so
   check the "By coin" table for strangers) and they are left out unless
   you pass `--exclude none`.
+
+### 5. More to go on: who holds what
+
+Candles say what the price did. Binance also publishes, every five
+minutes since December 2021, how many contracts are open (open
+interest) and how the long/short ratio stands among all accounts and
+among the largest ones. Fetch it for the coins whose candles you have:
+
+```sh
+uv run scripts/download_market_data.py --symbols all --metrics --no-checksum --jobs 32
+```
+
+It only comes as one file per coin and day. For the coins that were
+ever among the 60 most traded of a month that is about 300 coins,
+270 000 small files, 3 GB, around an hour; a second run fetches only
+what is new. The result is one `<SYMBOL>.metrics.csv` per coin next to
+the candles, and the example picks it up by itself and adds six
+signals: the change in open interest over a day and a week, open
+interest against daily trading, the lean of large accounts and of the
+crowd, and how the crowd's lean changed. `--signals slow,risk` runs
+without them, to see what they are worth.
 
 Rules that keep you from fooling yourself:
 

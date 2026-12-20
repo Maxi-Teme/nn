@@ -46,6 +46,22 @@ pub struct Panel {
     /// the first payment. Unlike `funding` this stays set between
     /// payments, so it can be used as a feature.
     pub last_funding: Array2<f64>,
+    /// Who holds what, if the coins came with that record.
+    pub positioning: Option<Positioning>,
+}
+
+/// How traders are positioned, per bar and coin: the latest reading
+/// taken during the bar, `NaN` where there is none.
+#[derive(Debug, Clone)]
+pub struct Positioning {
+    /// Open interest: the number of contracts (in coins) that are open,
+    /// each held long by one trader and short by another.
+    pub open_interest: Array2<f64>,
+    /// Long positions per short position among the largest accounts.
+    pub top_traders: Array2<f64>,
+    /// Accounts that are long per account that is short. Small traders
+    /// are most accounts, so this is "the crowd".
+    pub accounts: Array2<f64>,
 }
 
 /// The rows of one coin's candle file.
@@ -60,13 +76,44 @@ pub struct Candles {
     pub taker_buy_quote: Vec<f64>,
 }
 
-/// Everything known about one coin: its name, candles and funding
-/// payments as `(time in ms, rate)`.
+/// Everything known about one coin: its name, candles, funding payments
+/// as `(time in ms, rate)`, and positioning readings as `(time in ms,
+/// [open interest, top trader ratio, account ratio])`, which may be
+/// empty.
 #[derive(Debug, Clone, Default)]
 pub struct CoinHistory {
     pub symbol: String,
     pub candles: Candles,
     pub funding: Vec<(i64, f64)>,
+    pub positioning: Vec<(i64, [f64; 3])>,
+}
+
+impl CoinHistory {
+    /// Reads `<symbol>.csv` from `dir`, and `<symbol>.funding.csv` and
+    /// `<symbol>.metrics.csv` next to it if they are there.
+    pub fn read(dir: &Path, symbol: &str) -> io::Result<Self> {
+        let optional = |suffix: &str| -> io::Result<Option<String>> {
+            let path = dir.join(format!("{symbol}.{suffix}.csv"));
+            path.exists().then(|| fs::read_to_string(path)).transpose()
+        };
+        let candles = parse_candles(&fs::read_to_string(
+            dir.join(format!("{symbol}.csv")),
+        )?)?;
+        let funding = match optional("funding")? {
+            Some(text) => parse_funding(&text)?,
+            None => Vec::new(),
+        };
+        let positioning = match optional("metrics")? {
+            Some(text) => parse_positioning(&text)?,
+            None => Vec::new(),
+        };
+        Ok(Self {
+            symbol: symbol.to_owned(),
+            candles,
+            funding,
+            positioning,
+        })
+    }
 }
 
 fn invalid(message: String) -> io::Error {
@@ -142,15 +189,49 @@ pub fn parse_funding(text: &str) -> io::Result<Vec<(i64, f64)>> {
     Ok(payments)
 }
 
+/// Parses a positioning CSV as written by `download_market_data.py
+/// --metrics`: `time_ms, open_interest, top_trader_ratio, account_ratio`,
+/// with or without a header line. Empty fields are readings the exchange
+/// did not record and become `NaN`.
+pub fn parse_positioning(text: &str) -> io::Result<Vec<(i64, [f64; 3])>> {
+    let mut readings = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').collect();
+        let Ok(time) = fields[0].parse::<i64>() else {
+            if number == 0 {
+                continue; // header
+            }
+            return Err(invalid(format!("line {}: bad time", number + 1)));
+        };
+        let mut values = [f64::NAN; 3];
+        for (value, field) in values.iter_mut().zip(&fields[1..]) {
+            if !field.is_empty() {
+                *value = field.parse().map_err(|_| {
+                    invalid(format!(
+                        "line {}: bad number {field:?}",
+                        number + 1
+                    ))
+                })?;
+            }
+        }
+        readings.push((time, values));
+    }
+    Ok(readings)
+}
+
 /// The coin names that have a candle file `<SYMBOL>.csv` in `dir`, sorted.
 pub fn candle_files(dir: &Path) -> io::Result<Vec<String>> {
     let mut names: Vec<String> = fs::read_dir(dir)?
         .filter_map(|entry| entry.ok())
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| {
-            name.ends_with(".csv") && !name.ends_with(".funding.csv")
-        })
-        .map(|name| name.trim_end_matches(".csv").to_owned())
+        .filter_map(|name| name.strip_suffix(".csv").map(str::to_owned))
+        // `<SYMBOL>.funding.csv` and `<SYMBOL>.metrics.csv` go with a
+        // candle file; they are not coins.
+        .filter(|name| !name.contains('.'))
         .collect();
     names.sort();
     Ok(names)
@@ -185,6 +266,14 @@ impl Panel {
             taker_buy_quote: nan(),
             funding: Array2::zeros((bars, coins)),
             last_funding: nan(),
+            positioning: parts
+                .iter()
+                .any(|part| !part.positioning.is_empty())
+                .then(|| Positioning {
+                    open_interest: nan(),
+                    top_traders: nan(),
+                    accounts: nan(),
+                }),
         };
 
         for (coin, part) in parts.iter().enumerate() {
@@ -238,12 +327,29 @@ impl Panel {
                 }
                 panel.last_funding[[bar, coin]] = latest;
             }
+
+            // A reading belongs to the bar it was taken in; of several
+            // in one bar the latest stays.
+            if let Some(positioning) = &mut panel.positioning {
+                let mut sorted = part.positioning.clone();
+                sorted.sort_by_key(|&(time, _)| time);
+                for (time, [open_interest, top_traders, accounts]) in sorted {
+                    let since_start = time - start_ms;
+                    if since_start < 0 || since_start / step_ms >= bars as i64 {
+                        continue;
+                    }
+                    let at = [(since_start / step_ms) as usize, coin];
+                    positioning.open_interest[at] = open_interest;
+                    positioning.top_traders[at] = top_traders;
+                    positioning.accounts[at] = accounts;
+                }
+            }
         }
         panel
     }
 
-    /// Loads every `<SYMBOL>.csv` in `dir` (and `<SYMBOL>.funding.csv`
-    /// next to it, if present), sorted by name. `only` restricts the coins
+    /// Loads every `<SYMBOL>.csv` in `dir` (with `<SYMBOL>.funding.csv`
+    /// and `<SYMBOL>.metrics.csv` next to it, if present), sorted by name. `only` restricts the coins
     /// to the given names.
     pub fn load_dir(
         dir: &Path,
@@ -261,23 +367,10 @@ impl Panel {
             )));
         }
 
-        let mut parts = Vec::new();
-        for name in names {
-            let candles = parse_candles(&fs::read_to_string(
-                dir.join(format!("{name}.csv")),
-            )?)?;
-            let funding_path = dir.join(format!("{name}.funding.csv"));
-            let funding = if funding_path.exists() {
-                parse_funding(&fs::read_to_string(funding_path)?)?
-            } else {
-                Vec::new()
-            };
-            parts.push(CoinHistory {
-                symbol: name,
-                candles,
-                funding,
-            });
-        }
+        let parts = names
+            .iter()
+            .map(|name| CoinHistory::read(dir, name))
+            .collect::<io::Result<Vec<_>>>()?;
         Ok(Self::from_parts(&parts, step_ms))
     }
 
