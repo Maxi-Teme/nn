@@ -10,6 +10,7 @@ only, so plain `python3` works as well as `uv run`):
     uv run scripts/download_market_data.py                 # default symbols
     uv run scripts/download_market_data.py --symbols BTC,ETH,SOL
     uv run scripts/download_market_data.py --start 2023-01
+    uv run scripts/download_market_data.py --symbols all   # see below
 
 The source is Binance's free public archive of USDT-margined perpetuals
 (https://data.binance.vision, no account or key). It is used as *training
@@ -32,6 +33,16 @@ Two things are kept, both under `data/market/` (ignored by git):
 
 About 35 symbols since 2021 are a few thousand small files, 300 MB on
 disk, 5 to 15 minutes.
+
+`--symbols all` fetches every USDT perpetual the archive has ever held,
+including the coins that were delisted since (about 930 symbols, 45 000
+small files, 2 GB on disk, 20 to 60 minutes; `--no-checksum --jobs 16`
+is about twice as fast). It writes to
+`binance-1h-all/` instead, for `--example market -- <dir> --universe 30`,
+which trades the most traded coins *as of each day*. The default list
+above is today's survivors, and a backtest on survivors alone flatters
+itself: the coins that collapsed are missing. `--symbols all --dry-run`
+only lists what would be fetched.
 """
 
 from __future__ import annotations
@@ -43,6 +54,7 @@ import io
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -67,8 +79,20 @@ DEFAULT_SYMBOLS = (
 ).split()
 
 
+# Not coins: index baskets and the stablecoin pair.
+NOT_COINS = {
+    "BTCDOMUSDT",
+    "DEFIUSDT",
+    "USDCUSDT",
+    "BLUEBIRDUSDT",
+    "FOOTBALLUSDT",
+}
+
+
 def fetch(url: str) -> bytes | None:
     """The body of `url`, or None if it does not exist."""
+    # A few symbols have names outside ASCII, which a URL must escape.
+    url = urllib.parse.quote(url, safe=":/?&=")
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     for attempt in range(4):
         try:
@@ -100,6 +124,29 @@ def list_keys(list_url: str, prefix: str) -> list[str]:
         if "<IsTruncated>true</IsTruncated>" not in text or not page:
             return keys
         marker = page[-1]
+
+
+def list_symbols(list_url: str) -> list[str]:
+    """Every USDT perpetual that has candles in the archive."""
+    prefix = "data/futures/um/monthly/klines/"
+    symbols: list[str] = []
+    marker = ""
+    while True:
+        body = fetch(f"{list_url}?delimiter=/&prefix={prefix}&marker={marker}")
+        if body is None:
+            break
+        text = body.decode()
+        page = re.findall(rf"<Prefix>{prefix}([^<]+)/</Prefix>", text)
+        symbols.extend(page)
+        if "<IsTruncated>true</IsTruncated>" not in text or not page:
+            break
+        marker = f"{prefix}{page[-1]}/"
+    return sorted(
+        name
+        for name in symbols
+        # Names with "_" are dated futures, not perpetuals.
+        if name.endswith("USDT") and "_" not in name and name not in NOT_COINS
+    )
 
 
 def download(base_url: str, key: str, checksum: bool) -> Path:
@@ -163,7 +210,14 @@ def build_symbol(symbol: str, args: argparse.Namespace) -> str:
         return f"{symbol}: not in the archive, skipped"
     funding_keys = wanted(funding_prefix)
 
-    out_dir = OUT / f"binance-{args.interval}"
+    if args.dry_run:
+        return (
+            f"{symbol}: {len(kline_keys)} candle files "
+            f"{month_of(kline_keys[0])}..{month_of(kline_keys[-1])}, "
+            f"{len(funding_keys)} funding files"
+        )
+
+    out_dir = OUT / args.out_name
     out_dir.mkdir(parents=True, exist_ok=True)
 
     candles: dict[int, list[str]] = {}
@@ -208,7 +262,13 @@ def main() -> None:
     parser.add_argument(
         "--symbols",
         default=",".join(DEFAULT_SYMBOLS),
-        help="comma-separated coins; USDT is appended (BTC -> BTCUSDT)",
+        help="comma-separated coins; USDT is appended (BTC -> BTCUSDT). "
+        "`all` takes every USDT perpetual ever listed",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="list what would be downloaded and stop",
     )
     parser.add_argument("--interval", default="1h", help="candle size")
     parser.add_argument(
@@ -222,11 +282,18 @@ def main() -> None:
     parser.add_argument("--jobs", type=int, default=8)
     args = parser.parse_args()
 
-    symbols = [
-        name if name.endswith("USDT") else f"{name}USDT"
-        for name in (s.strip().upper() for s in args.symbols.split(","))
-        if name
-    ]
+    everything = args.symbols.strip().lower() == "all"
+    if everything:
+        symbols = list_symbols(args.list_url)
+        print(f"{len(symbols)} USDT perpetuals in the archive", flush=True)
+    else:
+        symbols = [
+            name if name.endswith("USDT") else f"{name}USDT"
+            for name in (s.strip().upper() for s in args.symbols.split(","))
+            if name
+        ]
+    suffix = "-all" if everything else ""
+    args.out_name = f"binance-{args.interval}{suffix}"
     failed = False
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {s: pool.submit(build_symbol, s, args) for s in symbols}
@@ -236,7 +303,8 @@ def main() -> None:
             except Exception as error:  # noqa: BLE001
                 failed = True
                 print(f"{symbol}: FAILED, {error}", file=sys.stderr)
-    print(f"wrote {OUT}/binance-{args.interval}/")
+    if not args.dry_run:
+        print(f"wrote {OUT}/{args.out_name}/")
     if failed:
         sys.exit(1)
 

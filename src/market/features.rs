@@ -170,7 +170,7 @@ impl Dataset {
 
 /// Sum over the last `window` entries ending at each position; `NaN` while
 /// the window is not full or contains a `NaN`.
-fn rolling_sum(series: &[f64], window: usize) -> Vec<f64> {
+pub(super) fn rolling_sum(series: &[f64], window: usize) -> Vec<f64> {
     let mut sum = 0.0;
     let mut missing = 0usize;
     let mut out = vec![f64::NAN; series.len()];
@@ -211,6 +211,49 @@ fn rolling_extreme(series: &[f64], window: usize, largest: bool) -> Vec<f64> {
         };
     }
     out
+}
+
+/// The feature rows of one coin, stored only for the bars that have one.
+/// A coin that traded for six months of a six-year panel takes a twelfth
+/// of the memory of a full table.
+struct CoinRows {
+    /// For every bar the position of its row in `rows`, or `NO_ROW`.
+    index: Vec<u32>,
+    rows: Vec<[f64; COIN_FEATURES.len()]>,
+    /// Volatility per bar, `NaN` without enough history.
+    sigma: Vec<f64>,
+}
+
+const NO_ROW: u32 = u32::MAX;
+
+impl CoinRows {
+    fn get(&self, bar: usize) -> Option<&[f64; COIN_FEATURES.len()]> {
+        match self.index[bar] {
+            NO_ROW => None,
+            row => Some(&self.rows[row as usize]),
+        }
+    }
+}
+
+/// The features of one coin for every bar that has enough history and,
+/// if `member` is given, at which the coin belongs to the universe.
+fn coin_rows(
+    panel: &Panel,
+    coin: usize,
+    config: &FeatureConfig,
+    member: Option<&Array2<bool>>,
+) -> CoinRows {
+    let (dense, sigma) = coin_features(panel, coin, config);
+    let mut index = vec![NO_ROW; dense.len()];
+    let mut rows = Vec::new();
+    for (bar, row) in dense.iter().enumerate() {
+        let wanted = member.is_none_or(|member| member[[bar, coin]]);
+        if wanted && row.iter().all(|v| v.is_finite()) {
+            index[bar] = rows.len() as u32;
+            rows.push(*row);
+        }
+    }
+    CoinRows { index, rows, sigma }
 }
 
 /// The per-coin features of one coin, `bars x COIN_FEATURES`, and its
@@ -323,8 +366,21 @@ fn coin_features(
     (rows, sigma_long)
 }
 
-/// Builds the samples of a panel.
+/// Builds the samples of a panel, with every coin taking part at every
+/// bar it has enough history for.
 pub fn build_dataset(panel: &Panel, config: &FeatureConfig) -> Dataset {
+    build_dataset_for(panel, config, None)
+}
+
+/// Builds the samples of a panel. `member` (`bars x coins`, see
+/// [`top_by_volume`](super::top_by_volume)) says which coins take part
+/// at which bar; "relative to the other coins" then means relative to
+/// the members of that bar.
+pub fn build_dataset_for(
+    panel: &Panel,
+    config: &FeatureConfig,
+    member: Option<&Array2<bool>>,
+) -> Dataset {
     assert!(config.horizon > 0, "horizon must be at least one bar");
     assert!(
         config.short_window > 0 && config.long_window > config.short_window,
@@ -334,13 +390,16 @@ pub fn build_dataset(panel: &Panel, config: &FeatureConfig) -> Dataset {
     let n_coin_features = COIN_FEATURES.len();
     let n_features = n_coin_features + MARKET_FEATURES.len();
 
-    let per_coin: Vec<_> = (0..coins)
-        .map(|coin| coin_features(panel, coin, config))
+    if let Some(member) = member {
+        assert_eq!(member.dim(), (bars, coins), "member must be bars x coins");
+    }
+    let per_coin: Vec<CoinRows> = (0..coins)
+        .map(|coin| coin_rows(panel, coin, config, member))
         .collect();
     let mut sigma = Array2::from_elem((bars, coins), f64::NAN);
-    for (coin, (_, sigma_coin)) in per_coin.iter().enumerate() {
+    for (coin, rows) in per_coin.iter().enumerate() {
         for t in 0..bars {
-            sigma[[t, coin]] = sigma_coin[t];
+            sigma[[t, coin]] = rows.sigma[t];
         }
     }
 
@@ -358,13 +417,11 @@ pub fn build_dataset(panel: &Panel, config: &FeatureConfig) -> Dataset {
         // Coins with complete features and a complete target.
         let mut valid = Vec::new();
         let mut forward = Vec::new();
-        for (coin, (rows, _)) in per_coin.iter().enumerate() {
-            let row = &rows[t];
+        for (coin, rows) in per_coin.iter().enumerate() {
             let enter = panel.close[[t + enter_offset, coin]];
             let exit = panel.close[[t + exit_offset, coin]];
-            let ready = row.iter().all(|v| v.is_finite())
-                && enter.is_finite()
-                && exit.is_finite();
+            let ready =
+                rows.get(t).is_some() && enter.is_finite() && exit.is_finite();
             if ready {
                 valid.push(coin);
                 // The forward return in typical moves of this coin.
@@ -376,19 +433,20 @@ pub fn build_dataset(panel: &Panel, config: &FeatureConfig) -> Dataset {
             continue;
         }
         let n = valid.len() as f64;
+        let row_of = |coin: usize| {
+            per_coin[coin].get(t).expect("valid coins have a row")
+        };
 
         // Averages over coins, per feature.
         let mut mean = [0.0; COIN_FEATURES.len()];
         for &coin in &valid {
-            for (m, v) in mean.iter_mut().zip(&per_coin[coin].0[t]) {
+            for (m, v) in mean.iter_mut().zip(row_of(coin)) {
                 *m += v / n;
             }
         }
         let dispersion = (valid
             .iter()
-            .map(|&coin| {
-                (per_coin[coin].0[t][RET_SHORT] - mean[RET_SHORT]).powi(2)
-            })
+            .map(|&coin| (row_of(coin)[RET_SHORT] - mean[RET_SHORT]).powi(2))
             .sum::<f64>()
             / n)
             .sqrt();
@@ -414,7 +472,7 @@ pub fn build_dataset(panel: &Panel, config: &FeatureConfig) -> Dataset {
         ];
 
         for (&coin, &fwd) in valid.iter().zip(&forward) {
-            let row = &per_coin[coin].0[t];
+            let row = row_of(coin);
             for (value, m) in row.iter().zip(&mean) {
                 x.push((value - m).clamp(-CLIP, CLIP) as Float);
             }

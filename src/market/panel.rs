@@ -142,6 +142,20 @@ pub fn parse_funding(text: &str) -> io::Result<Vec<(i64, f64)>> {
     Ok(payments)
 }
 
+/// The coin names that have a candle file `<SYMBOL>.csv` in `dir`, sorted.
+pub fn candle_files(dir: &Path) -> io::Result<Vec<String>> {
+    let mut names: Vec<String> = fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| {
+            name.ends_with(".csv") && !name.ends_with(".funding.csv")
+        })
+        .map(|name| name.trim_end_matches(".csv").to_owned())
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
 impl Panel {
     /// Puts the candles and funding payments of several coins on one
     /// clock with bars of `step_ms`. The clock starts at the earliest
@@ -236,16 +250,10 @@ impl Panel {
         step_ms: i64,
         only: Option<&[String]>,
     ) -> io::Result<Self> {
-        let mut names: Vec<String> = fs::read_dir(dir)?
-            .filter_map(|entry| entry.ok())
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|name| {
-                name.ends_with(".csv") && !name.ends_with(".funding.csv")
-            })
-            .map(|name| name.trim_end_matches(".csv").to_owned())
+        let names: Vec<String> = candle_files(dir)?
+            .into_iter()
             .filter(|name| only.is_none_or(|only| only.contains(name)))
             .collect();
-        names.sort();
         if names.is_empty() {
             return Err(invalid(format!(
                 "no candle files (<SYMBOL>.csv) in {}",

@@ -344,6 +344,7 @@ minutes.
 | `--rolling-days` | 0 | train only on this many latest days (0: all) |
 | `--hidden`, `--epochs`, `--ensemble` | 32,16 / 20 / 3 | network size, training length, random starts averaged |
 | `--symbols` | all | e.g. `BTCUSDT,ETHUSDT,SOLUSDT` |
+| `--universe` | 0 | trade only the N most traded coins as of each day (0: every coin in the folder) |
 
 ### 3. Read the result honestly
 
@@ -362,6 +363,26 @@ Two more tables show where the profit comes from: by year (an edge
 that shrinks every year is being competed away) and by how heavily a
 coin trades (only profit in heavily traded coins, where spreads are
 narrow, can actually be collected).
+
+### 4. Include the coins that died
+
+The default coin list is today's survivors. A backtest on survivors
+flatters itself, most of all a strategy that buys what went up: the
+coins that collapsed are simply missing. The stricter test downloads
+every perpetual the archive ever held and picks the coins to trade anew
+every day, from past volume only:
+
+```sh
+uv run scripts/download_market_data.py --symbols all --no-checksum --jobs 16
+cargo run --release --features accelerate --example market -- \
+    data/market/binance-1h-all --universe 30 --horizon 24 --delay 1
+```
+
+That is about 930 coins, 45 000 small files and 2 GB, 20 to 60 minutes
+(`--symbols all --dry-run` lists them first). Files already downloaded
+are not fetched again. `--universe 30` trades the 30 most traded coins
+of the last 30 days (`--universe-days`), ranked daily; only coins that
+were ever picked are loaded.
 
 Rules that keep you from fooling yourself:
 

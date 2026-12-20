@@ -20,7 +20,11 @@
 //! cargo run --release --example market -- --horizon 4 --cost-bps 0.5
 //! cargo run --release --example market -- --delay 1      # trade one bar late
 //! cargo run --release --example market -- --holdout-days 120
+//! cargo run --release --example market -- data/market/binance-1h-all --universe 30
 //! ```
+//!
+//! The last line needs `download_market_data.py --symbols all` and trades
+//! the 30 most traded coins as of each day, dead coins included.
 //!
 //! `--holdout-days` leaves the most recent days out of everything. Use it
 //! while you try ideas, and run without it once at the very end.
@@ -37,7 +41,8 @@ use nn::market::backtest::{self, Backtest, BacktestConfig};
 use nn::market::metrics::{correlation, wide};
 use nn::market::{
     FeatureConfig, HOUR_MS, Panel, RET_1, RET_SHORT, Regressor, Ridge, Scaler,
-    TrainConfig, WalkForward, build_dataset, train,
+    TrainConfig, UniverseConfig, WalkForward, build_dataset_for, candle_files,
+    load_universe, train,
 };
 
 /// Ridge penalties tried per fold; the validation block picks one.
@@ -55,6 +60,8 @@ fn main() {
         .unwrap_or_else(|| PathBuf::from("data/market/binance-1h"));
     let step_hours: i64 = args.get("step-hours", 1);
     let symbols = args.get_opt("symbols");
+    let universe: usize = args.get("universe", 0);
+    let universe_days: usize = args.get("universe-days", 30);
     let horizon: usize = args.get("horizon", 1);
     let delay: usize = args.get("delay", 0);
     let cost_bps: f64 = args.get("cost-bps", 1.0);
@@ -89,17 +96,39 @@ fn main() {
             .map(|name| name.trim().to_uppercase())
             .collect()
     });
-    let panel = Panel::load_dir(&dir, step_ms, only.as_deref()).unwrap_or_else(
-        |error| {
-            eprintln!(
-                "cannot load candles from {}: {error}\n\
-                 run `uv run scripts/download_market_data.py` first",
-                dir.display()
-            );
-            std::process::exit(1);
-        },
-    );
+    let fail = |error: std::io::Error| -> ! {
+        eprintln!(
+            "cannot load candles from {}: {error}\n\
+             run `uv run scripts/download_market_data.py` first",
+            dir.display()
+        );
+        std::process::exit(1);
+    };
     let per_day = (24 / step_hours) as usize;
+    // With `--universe N` the coins to trade are picked anew every day:
+    // the N most traded over the days before. Only coins that were ever
+    // picked are loaded.
+    let (panel, member) = if universe > 0 {
+        let config = UniverseConfig {
+            top: universe,
+            window: universe_days * per_day,
+            refresh: per_day,
+        };
+        let files = candle_files(&dir).map_or(0, |names| names.len());
+        let (panel, member) = load_universe(&dir, step_ms, &config)
+            .unwrap_or_else(|error| fail(error));
+        println!(
+            "universe: the {universe} most traded coins of the last \
+             {universe_days} days, picked daily; {} of {files} coins were \
+             ever picked",
+            panel.n_coins(),
+        );
+        (panel, Some(member))
+    } else {
+        let panel = Panel::load_dir(&dir, step_ms, only.as_deref())
+            .unwrap_or_else(|error| fail(error));
+        (panel, None)
+    };
     println!(
         "{} coins, {} bars of {step_hours} h, {} .. {}",
         panel.n_coins(),
@@ -113,7 +142,7 @@ fn main() {
         delay,
         ..FeatureConfig::default()
     };
-    let dataset = build_dataset(&panel, &features);
+    let dataset = build_dataset_for(&panel, &features, member.as_ref());
     if dataset.is_empty() {
         eprintln!("no samples: too little history or too few coins");
         std::process::exit(1);
@@ -535,10 +564,17 @@ fn print_by_liquidity(
             (sum(&result.coin_profit), sum(&result.coin_turnover));
         let volume =
             group.iter().map(|&(_, v)| v).sum::<f64>() / group.len() as f64;
-        let names: Vec<&str> = group
+        const SHOWN: usize = 12;
+        let mut names: Vec<String> = group
             .iter()
-            .map(|&(coin, _)| panel.symbols[coin].trim_end_matches("USDT"))
+            .take(SHOWN)
+            .map(|&(coin, _)| {
+                panel.symbols[coin].trim_end_matches("USDT").to_owned()
+            })
             .collect();
+        if group.len() > SHOWN {
+            names.push(format!("and {} more", group.len() - SHOWN));
+        }
         println!(
             "{:<13} {:>10.1} M {:>8.0}% {:>8.0}% {:>7.2} bp  {}",
             label,

@@ -7,13 +7,16 @@
 //! `market` example uses them:
 //!
 //! 1. [`Panel`]: candles and funding payments of many coins on one clock.
-//! 2. [`build_dataset`]: one sample per coin and bar, with features that
+//! 2. [`top_by_volume`] (optional): which coins to trade at each bar,
+//!    chosen from the past only, so that coins that died later are in
+//!    the test.
+//! 3. [`build_dataset`]: one sample per coin and bar, with features that
 //!    were known at that moment and the coin's next return relative to
 //!    the other coins as target.
-//! 3. [`WalkForward`]: train on the past, validate on what follows, test
+//! 4. [`WalkForward`]: train on the past, validate on what follows, test
 //!    once on what follows that; then move forward and repeat.
-//! 4. [`Ridge`] and [`Regressor`]: a linear baseline and a small network.
-//! 5. [`backtest::run`]: trade the predictions as a market-neutral
+//! 5. [`Ridge`] and [`Regressor`]: a linear baseline and a small network.
+//! 6. [`backtest::run`]: trade the predictions as a market-neutral
 //!    portfolio and subtract trading costs and funding.
 //!
 //! # What to expect
@@ -40,16 +43,19 @@ pub mod metrics;
 mod panel;
 mod regressor;
 mod ridge;
+mod universe;
 mod walk_forward;
 
 pub use backtest::{Backtest, BacktestConfig, Summary};
 pub use features::{
     CLIP, Dataset, FeatureConfig, RET_1, RET_SHORT, Scaler, build_dataset,
+    build_dataset_for,
 };
 pub use panel::{
-    Candles, CoinHistory, HOUR_MS, Panel, format_time, parse_candles,
-    parse_funding,
+    Candles, CoinHistory, HOUR_MS, Panel, candle_files, format_time,
+    parse_candles, parse_funding,
 };
 pub use regressor::{Epoch, Regressor, TrainConfig, train};
 pub use ridge::Ridge;
+pub use universe::{UniverseConfig, load_universe, top_by_volume};
 pub use walk_forward::{Fold, WalkForward};

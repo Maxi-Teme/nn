@@ -8,8 +8,9 @@ use nn::market::backtest::{self, BacktestConfig, target_weights};
 use nn::market::metrics::{correlation, rank_correlation, ranks, wide};
 use nn::market::{
     Candles, CoinHistory, FeatureConfig, HOUR_MS, Panel, Regressor, Ridge,
-    Scaler, TrainConfig, WalkForward, build_dataset, format_time,
-    parse_candles, parse_funding, train,
+    Scaler, TrainConfig, UniverseConfig, WalkForward, build_dataset,
+    build_dataset_for, format_time, load_universe, parse_candles,
+    parse_funding, top_by_volume, train,
 };
 
 /// A small deterministic random generator (xorshift), so the synthetic
@@ -235,6 +236,128 @@ fn scaler_uses_the_given_rows() {
     let scaler = Scaler::fit(&x);
     let scaled = scaler.transform(&x);
     assert_eq!(scaled, array![[-1.0, 0.0], [1.0, 0.0]]);
+}
+
+// ----------------------------------------------------------- universe
+
+/// Four coins with steady volumes 4 > 3 > 2 > 1; the last one becomes the
+/// most traded from bar 30 on.
+fn volumes_with_a_newcomer() -> Array2<f64> {
+    Array2::from_shape_fn((80, 4), |(bar, coin)| match coin {
+        3 if bar >= 30 => 10.0,
+        _ => 4.0 - coin as f64,
+    })
+}
+
+#[test]
+fn universe_ranks_by_past_volume_only() {
+    let config = UniverseConfig {
+        top: 2,
+        window: 10,
+        refresh: 5,
+    };
+    let volume = volumes_with_a_newcomer();
+    let member = top_by_volume(&volume, &config);
+    let members = |bar: usize| -> Vec<usize> {
+        (0..4).filter(|&coin| member[[bar, coin]]).collect()
+    };
+    // Nobody before the first ranking with a full window (bar 10).
+    assert!(members(9).is_empty());
+    assert_eq!(members(10), [0, 1]);
+    // The newcomer overtakes coin 1 (window sum 30) after three bars at
+    // 10, during bar 32. The next ranking is at bar 35; until then the
+    // members stay.
+    assert_eq!(members(34), [0, 1]);
+    assert_eq!(members(35), [0, 3]);
+    assert_eq!(members(79), [0, 3]);
+    assert!(
+        member
+            .rows()
+            .into_iter()
+            .all(|row| { row.iter().filter(|&&m| m).count() <= config.top })
+    );
+
+    // Changing the future does not change the past.
+    let mut changed = volume.clone();
+    changed.slice_mut(s![41.., ..]).fill(1e9);
+    let after = top_by_volume(&changed, &config);
+    assert_eq!(member.slice(s![..41, ..]), after.slice(s![..41, ..]));
+
+    // A coin that stops trading drops out at the next ranking.
+    let mut dead = volume;
+    dead.slice_mut(s![50.., 0]).fill(f64::NAN);
+    let member = top_by_volume(&dead, &config);
+    assert!(member[[49, 0]] && !member[[50, 0]]);
+}
+
+#[test]
+fn dataset_only_holds_members() {
+    let config = FeatureConfig {
+        long_window: 48,
+        short_window: 12,
+        min_coins: 2,
+        ..FeatureConfig::default()
+    };
+    let panel = synthetic_panel(200, 6, 0.0, 9);
+    // Coins 0..3 are members in the first half, coins 3..6 in the second.
+    let member = Array2::from_shape_fn((200, 6), |(bar, coin)| {
+        (bar < 120) == (coin < 3)
+    });
+    let dataset = build_dataset_for(&panel, &config, Some(&member));
+    assert!(dataset.len() > 300);
+    for (&bar, &coin) in dataset.bar.iter().zip(&dataset.coin) {
+        assert!(member[[bar, coin]], "bar {bar} holds non-member {coin}");
+    }
+    // Relative means relative to the members: their moves cancel.
+    let rows = dataset.rows(&(100..101));
+    assert_eq!(rows.len(), 3);
+    assert!(dataset.relative_move[rows].iter().sum::<f64>().abs() < 1e-12);
+
+    // Without a table every coin takes part.
+    let all = build_dataset(&panel, &config);
+    assert_eq!(all.rows(&(100..101)).len(), 6);
+}
+
+#[test]
+fn universe_loader_skips_coins_that_never_mattered() {
+    let dir = std::env::temp_dir()
+        .join(format!("nn-test-{}-universe", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // BIG and MID trade from bar 0, TINY never matters, LATE starts at
+    // bar 20.
+    let coins = [("BIG", 0, 30.0), ("LATE", 20, 20.0), ("MID", 0, 10.0)];
+    for (name, first, volume) in coins.iter().chain(&[("TINY", 0, 1.0)]) {
+        let mut text = String::from("open_time_ms,o,h,l,c,v,qv,n,tb\n");
+        for bar in *first..60 {
+            let time = 1_700_000_000_000 + bar as i64 * HOUR_MS;
+            text += &format!("{time},1,1,1,1,0,{volume},0,{}\n", volume / 2.0);
+        }
+        std::fs::write(dir.join(format!("{name}.csv")), text).unwrap();
+    }
+    std::fs::write(
+        dir.join("BIG.funding.csv"),
+        format!("time_ms,rate\n{},0.001\n", 1_700_000_000_000 + 2 * HOUR_MS),
+    )
+    .unwrap();
+
+    let config = UniverseConfig {
+        top: 2,
+        window: 5,
+        refresh: 5,
+    };
+    let (panel, member) = load_universe(&dir, HOUR_MS, &config).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert_eq!(panel.symbols, ["BIG", "LATE", "MID"]);
+    assert_eq!(member.dim(), (60, 3));
+    assert_eq!(panel.funding[[1, 0]], 0.001);
+    let members = |bar: usize| -> Vec<usize> {
+        (0..3).filter(|&coin| member[[bar, coin]]).collect()
+    };
+    assert_eq!(members(5), [0, 2]);
+    // LATE has its first full window at bar 24 and is ranked at bar 25.
+    assert_eq!(members(24), [0, 2]);
+    assert_eq!(members(25), [0, 1]);
 }
 
 // ------------------------------------------------------------- models
