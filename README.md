@@ -468,7 +468,34 @@ uv run scripts/download_dex_funding.py
 Both APIs are rate-limited, so this takes two to three hours, for only
 about 60 MB; the venues are fetched side by side and a second run only
 fetches what is new. The result is under `data/market/dex/`, one
-`<COIN>.funding.csv` per venue and coin.
+`<COIN>.funding.csv` per venue and coin. Then:
+
+```sh
+cargo run --release --example carry
+cargo run --release --example carry -- --slots 5 --cost-a-bps 2.5
+```
+
+It first shows how large the gaps are and how long they last (the
+correlation of the average gap over the last hours with that of the
+next hours), then walks forward in blocks of 30 days. Two ways of
+choosing coins compete: a rule that holds the coins whose gap was
+largest over the last 8 to 720 hours, and ridge regression on the
+recent gaps, rates and premium. Each picks its settings on the 60 days
+before a block. A coin is opened only if its expected gap over the
+expected holding time pays for the four trades, and closed when its
+gap turns.
+
+| option | default | meaning |
+|---|---|---|
+| `--slots` | 10 | most coins held at once; each gets 1/slots of the capital per leg |
+| `--cost-a-bps` | 5.5 | cost per trade on the first venue: Hyperliquid taker fee 4.5 bp plus half the spread; 2.5 as maker |
+| `--cost-b-bps` | 1.0 | the same on Lighter: no fee, half the spread |
+| `--delay` | 0 | hours between decision and trade |
+
+The results are per unit of capital at a leverage of one per leg. Not
+counted: the moving difference between the two prices, margin on two
+venues, liquidation of one leg in a violent move, and that coins with
+large gaps are often thin on one venue.
 
 Rules that keep you from fooling yourself:
 

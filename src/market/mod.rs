@@ -38,6 +38,7 @@
 //!   are done, and run them once.
 
 pub mod backtest;
+pub mod carry;
 mod features;
 pub mod metrics;
 mod panel;
