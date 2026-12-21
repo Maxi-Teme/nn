@@ -55,7 +55,9 @@ cargo run --release --features accelerate --example benchmark   # macOS
 - Market experiment (`market`): candles of many coins on one clock,
   features without look-ahead, ridge regression, a small regression
   network (`Tensor::huber`, `Tensor::mse`), walk-forward folds and a
-  backtest with trading costs and funding
+  backtest with trading costs and funding; funding carry between two
+  DEXs (`market::carry`); trend following across commodities, stock
+  indices, currencies and bonds (`market::trend`)
 - Save and load models as JSON
 - Helpers: one-hot encoding, spiral test data
 
@@ -530,6 +532,56 @@ The results are per unit of capital at a leverage of one per leg. Not
 counted: the moving difference between the two prices, margin on two
 venues, liquidation of one leg in a violent move, and that coins with
 large gaps are often thin on one venue.
+
+### 7. Trend following across asset classes
+
+Every test above ran on the same four years of crypto, and each new try
+on that history was another lottery ticket. A rule with a century of
+evidence behind it needs none of that: hold an asset long while its
+price is above where it was a year ago, short (or out) while below.
+Moskowitz, Ooi and Pedersen ("Time series momentum", 2012) found it in
+58 futures markets; Hurst, Ooi and Pedersen took it back to 1880. It is
+also the "protect in bear markets, gain in bull markets" switch: in a
+long fall the rule is out or short.
+
+The settings are theirs and fixed before any result here: the trend is
+the 12-month return (or the average of the signs over 1, 3 and 12
+months); each asset is sized to move 40% a year on its own, from a
+60-day average of its squared daily returns; the portfolio holds 1/N of
+each; positions are reset weekly and traded one day after the decision.
+Nothing is tuned.
+
+Get daily closes since the 1970s to 1990s for metals, oil and gas, stock
+indices, currencies and US bonds, plus Bitcoin and Ether (a few MB, from
+FRED and Yahoo Finance):
+
+```sh
+uv run scripts/download_macro_data.py
+cargo run --release --example trend
+cargo run --release --example trend -- --funding 0.11 --cost-bps 10
+```
+
+The example compares four rules (always long as the yardstick, long or
+out, long or short, and the 1-3-12 blend) on all assets and on only
+those that trade as perpetuals on Hyperliquid or Lighter; then by
+decade, by year, in the worst stretches for stocks (1990 to 2022) and
+by asset class; then with the funding a long pays on a DEX at 0, 5 and
+11% a year. Crypto is left out of all of that and run last, on its own
+and together with the DEX assets, as a class the rules were never
+judged on.
+
+| option | default | meaning |
+|---|---|---|
+| `--cost-bps` | 5 | cost per unit traded, in basis points |
+| `--funding` | 0.05 | yearly funding a long pays on a DEX perpetual (a short receives it) |
+| `--asset-vol` | 0.40 | yearly volatility each asset is sized to on its own |
+| `--rebalance` | 7 | calendar days between decisions |
+| `--delay` | 1 | rows between decision and trade |
+| `--start` | 1990-01-01 | first day of the test |
+
+Not counted: the interest a currency pays, dividends (the indices are
+price indices), the roll of the metal futures, and wider spreads in a
+crash. The bond is a total-return index rebuilt from the yield.
 
 Rules that keep you from fooling yourself:
 

@@ -44,6 +44,7 @@ pub mod metrics;
 mod panel;
 mod regressor;
 mod ridge;
+pub mod trend;
 mod universe;
 mod walk_forward;
 
