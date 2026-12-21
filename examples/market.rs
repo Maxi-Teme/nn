@@ -40,7 +40,8 @@
 //! tied to the market a coin is), `positioning` (open interest and
 //! long/short ratios, if `download_market_data.py --metrics` has fetched
 //! them) and `premium` (the perpetual against the coin's own price, with
-//! `--premium`). `--signals none` or `--signals slow,risk` leaves groups
+//! `--premium`) and `flow` (what happened inside the hours, from
+//! 5-minute candles, with `--flow`). `--signals none` or `--signals slow,risk` leaves groups
 //! out, to see what each is worth.
 //!
 //! `--holdout-days` leaves the most recent days out of everything. Use it
@@ -204,6 +205,9 @@ fn main() {
         if panel.premium.is_some() {
             names.push("premium");
         }
+        if panel.flow.is_some() {
+            names.push("flow");
+        }
         names.join(",")
     } else {
         signals
@@ -216,7 +220,7 @@ fn main() {
             FeatureGroup::parse(name).unwrap_or_else(|| {
                 eprintln!(
                     "--signals knows slow, risk, positioning, premium, \
-                     auto and none, not {name}"
+                     flow, auto and none, not {name}"
                 );
                 std::process::exit(1);
             })
@@ -256,6 +260,15 @@ fn main() {
             "--signals premium needs <SYMBOL>.premium.csv files in {}:\nrun \
              `uv run scripts/download_market_data.py --symbols all \
              --premium` first",
+            dir.display()
+        );
+        std::process::exit(1);
+    }
+    if groups.contains(&FeatureGroup::Flow) && panel.flow.is_none() {
+        eprintln!(
+            "--signals flow needs <SYMBOL>.flow.csv files in {}:\nrun \
+             `uv run scripts/download_market_data.py --symbols all \
+             --flow` first",
             dir.display()
         );
         std::process::exit(1);

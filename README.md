@@ -339,7 +339,7 @@ minutes.
 | `--horizon` | 1 | bars a prediction is held |
 | `--delay` | 0 | bars between prediction and trade; 1 is a harsh check |
 | `--cost-bps` | 1.0 | cost per unit traded, in hundredths of a percent |
-| `--signals` | auto | optional signal groups on top of the basic ones: `slow` (last one to three months, coin age), `risk` (how wild, how heavily traded, how tied to the market), `positioning` (open interest, long/short ratios) and `premium` (perpetual against the coin's own price), both from step 5. `auto` takes every group the folder has data for, `none` the basic ones alone |
+| `--signals` | auto | optional signal groups on top of the basic ones: `slow` (last one to three months, coin age), `risk` (how wild, how heavily traded, how tied to the market), `positioning` (open interest, long/short ratios), `premium` (perpetual against the coin's own price) and `flow` (inside the hours, from 5-minute candles), all from step 5. `auto` takes every group the folder has data for, `none` the basic ones alone |
 | `--target` | total | what the models learn to predict: `total` is the price change minus the funding paid while holding, `price` the price change alone |
 | `--holdout-days` | 0 | most recent days kept out of everything |
 | `--train-days`, `--validation-days`, `--test-days` | 365, 60, 60 | fold layout |
@@ -448,6 +448,22 @@ coin itself, at the close of every hour (about 20 000 files, 400 MB,
 paid hours later; the premium itself shows the pressure as it is now.
 It adds three signals: the premium now and its average over the last
 day and week.
+
+What happened inside the hours comes from 5-minute candles, fetched for
+the same coins as the positioning data:
+
+```sh
+uv run scripts/download_market_data.py --symbols all --flow --no-checksum --jobs 16
+```
+
+About 13 000 monthly files, 3 to 4 GB, 20 to 40 minutes. Every hour is
+summed up in `<SYMBOL>.flow.csv`, and the example adds five signals:
+how closely prices followed what takers bought and sold over the last
+day (strongly in thin coins, or when the flow knows something), whether
+the day's moves reverted within the hour or ran on, the move and the
+takers' net buying in the last quarter hour, and whether trading came
+in bursts. The raw trades behind this are far too large to fetch (BTC
+alone is 46 GB), so 5 minutes is as fine as it gets here.
 
 ### 6. Funding carry between two DEXs
 

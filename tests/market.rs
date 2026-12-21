@@ -12,7 +12,7 @@ use nn::market::{
     build_dataset, build_dataset_for, format_time, load_universe, not_crypto,
     parse_candles, parse_funding, top_by_volume, train,
 };
-use nn::market::{Positioning, parse_positioning};
+use nn::market::{Flow, Positioning, parse_positioning};
 
 /// A small deterministic random generator (xorshift), so the synthetic
 /// markets are the same on every run.
@@ -67,6 +67,7 @@ fn synthetic_panel(bars: usize, coins: usize, signal: f64, seed: u64) -> Panel {
                 funding: Vec::new(),
                 positioning: Vec::new(),
                 premium: Vec::new(),
+                flow: Vec::new(),
             }
         })
         .collect();
@@ -143,6 +144,7 @@ fn panel_aligns_coins_and_funding() {
                 ],
                 // The premium at the close of bars 0 and 2.
                 premium: vec![(0, 0.0004), (2 * HOUR_MS, -0.0002)],
+                flow: Vec::new(),
             },
             CoinHistory {
                 symbol: "B".into(),
@@ -150,6 +152,7 @@ fn panel_aligns_coins_and_funding() {
                 funding: Vec::new(),
                 positioning: Vec::new(),
                 premium: Vec::new(),
+                flow: Vec::new(),
             },
         ],
         HOUR_MS,
@@ -446,6 +449,97 @@ fn positioning_signals_compare_coins() {
     assert!(close(at(95, 2, "premium_short"), 1.0 * 5.0 / 6.0));
     assert!(close(at(95, 2, "premium_long"), 0.25 * 5.0 / 6.0));
     assert_eq!(at(80, 2, "premium"), 0.0);
+}
+
+/// Flow signals from inside the hours: values that can be reasoned out,
+/// and nothing from the future.
+#[test]
+fn flow_signals_compare_coins_and_use_the_past_only() {
+    let config = FeatureConfig {
+        long_window: 48,
+        short_window: 12,
+        slow_window: 60,
+        groups: vec![FeatureGroup::Flow],
+        ..FeatureConfig::default()
+    };
+    assert_eq!(FeatureGroup::parse("flow"), Some(FeatureGroup::Flow));
+    let mut panel = synthetic_panel(200, 6, 0.0, 21);
+    // Every hour: 5-minute variance 1e-4 and prices that follow the flow
+    // with a correlation of 0.5, except coin 1, where they follow it
+    // fully. Trading is even over the hour except in coin 2, where half
+    // of it comes in one burst. Coin 3 had its last quarter hour 1%
+    // up on heavy buying at bar 100. Coin 5 has no record.
+    let full = |value: f64| Array2::from_elem((200, 6), value);
+    let mut return_flow = full(0.5 * (1e-4f64 * 0.01).sqrt());
+    return_flow.column_mut(1).fill((1e-4f64 * 0.01).sqrt());
+    let mut burst = full(1.0 / 12.0);
+    burst.column_mut(2).fill(0.5);
+    let mut late_return = full(0.0);
+    late_return[[100, 3]] = 0.01;
+    let mut late_flow = full(0.0);
+    late_flow[[100, 3]] = 0.6;
+    let mut flow = Flow {
+        variance: full(1e-4),
+        return_flow,
+        flow_squared: full(0.01),
+        late_return,
+        late_flow,
+        burst,
+    };
+    for table in [
+        &mut flow.variance,
+        &mut flow.return_flow,
+        &mut flow.flow_squared,
+        &mut flow.late_return,
+        &mut flow.late_flow,
+        &mut flow.burst,
+    ] {
+        table.column_mut(5).fill(f64::NAN);
+    }
+    panel.flow = Some(flow);
+    let dataset = build_dataset(&panel, &config);
+    assert_eq!(dataset.n_features(), 15 + 5 + 10);
+    let at = |bar: usize, coin: usize, name: &str| {
+        let column = dataset
+            .feature_names
+            .iter()
+            .position(|n| n == name)
+            .unwrap();
+        let row = dataset
+            .rows(&(bar..bar + 1))
+            .find(|&row| dataset.coin[row] == coin)
+            .unwrap();
+        wide(dataset.x[[row, column]])
+    };
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-4;
+    // Of the five coins with a record coin 1 is 0.5 above the others in
+    // correlation: 4/5 of it above the average of the five.
+    assert!(close(at(100, 1, "flow_impact"), 0.4));
+    assert!(close(at(100, 0, "flow_impact"), -0.1));
+    assert_eq!(at(100, 5, "flow_impact"), 0.0, "no record: average");
+    // Six times the even share is ln 6 of burst.
+    assert!(close(at(100, 2, "burst"), 0.8 * 6f64.ln()));
+    assert!(close(at(100, 3, "late_flow"), 0.8 * 0.6));
+    assert!(at(100, 3, "late_move") > 0.0);
+    assert!(close(at(101, 3, "late_flow"), 0.0), "only that hour");
+
+    // Change everything after bar 150: nothing before it moves.
+    let mut changed = panel.clone();
+    if let Some(flow) = &mut changed.flow {
+        for table in [&mut flow.variance, &mut flow.burst, &mut flow.late_flow]
+        {
+            table
+                .slice_mut(s![151.., ..])
+                .mapv_inplace(|v| v * 1.7 + 0.01);
+        }
+    }
+    let after = build_dataset(&changed, &config);
+    let rows = dataset.rows(&(0..151));
+    assert_eq!(
+        dataset.x.slice(s![rows.clone(), ..]),
+        after.x.slice(s![rows, ..]),
+        "flow signals changed when only the future changed"
+    );
 }
 
 /// Which coins have a sample is part of "not seeing the future": a coin
@@ -944,6 +1038,7 @@ fn backtest_counts_price_funding_and_costs() {
         last_funding: Array2::zeros((3, 2)),
         positioning: None,
         premium: None,
+        flow: None,
     };
     let sigma = Array2::from_elem((3, 2), 0.01);
     // Bar 0: long A, short B. Bar 1: the opposite.
@@ -1049,6 +1144,7 @@ fn backtest_holds_a_coin_until_it_stops_trading() {
         last_funding: Array2::zeros((4, 3)),
         positioning: None,
         premium: None,
+        flow: None,
     };
     let sigma = Array2::from_elem((4, 3), 0.01);
     // The model likes C: weights -0.25, -0.25, +0.5. It keeps saying so

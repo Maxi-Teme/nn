@@ -151,17 +151,24 @@ pub enum FeatureGroup {
     /// above its coin is one that eager buyers have pushed there. Needs
     /// a panel with [`Panel::premium`].
     Premium,
+    /// What happened inside the hours, from 5-minute candles: whether
+    /// prices moved with the takers' flow, whether the hour's moves
+    /// reverted or ran within it, the last quarter hour's move and flow,
+    /// and whether trading came in bursts. Needs a panel with
+    /// [`Panel::flow`](super::Panel::flow).
+    Flow,
 }
 
 impl FeatureGroup {
     /// The group called `name` (`slow`, `risk`, `positioning`,
-    /// `premium`).
+    /// `premium`, `flow`).
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "slow" => Some(Self::Slow),
             "risk" => Some(Self::Risk),
             "positioning" => Some(Self::Positioning),
             "premium" => Some(Self::Premium),
+            "flow" => Some(Self::Flow),
             _ => None,
         }
     }
@@ -195,6 +202,13 @@ impl FeatureGroup {
                 "accounts_change",
             ],
             Self::Premium => &["premium", "premium_short", "premium_long"],
+            Self::Flow => &[
+                "flow_impact",
+                "noise_ratio",
+                "late_move",
+                "late_flow",
+                "burst",
+            ],
         }
     }
 }
@@ -597,6 +611,41 @@ fn group_features(
                         row[0] = SCALE * premium[t];
                         row[1] = SCALE * premium_short[t] / short as f64;
                         row[2] = SCALE * premium_long[t] / long as f64;
+                    }
+                }
+            }
+            FeatureGroup::Flow => {
+                if let Some(flow) = &panel.flow {
+                    let day = |table: &Array2<f64>| {
+                        rolling_sum(&column(table), short)
+                    };
+                    let (variance, return_flow, flow_squared, burst) = (
+                        day(&flow.variance),
+                        day(&flow.return_flow),
+                        day(&flow.flow_squared),
+                        day(&flow.burst),
+                    );
+                    let hourly =
+                        rolling_sum(&map(&|t| returns[t] * returns[t]), short);
+                    let late_return = column(&flow.late_return);
+                    let late_flow = column(&flow.late_flow);
+                    for t in short..bars {
+                        let row = &mut out[t * width + offset..];
+                        // Did prices move with what takers bought and
+                        // sold? Strongly so in a thin market or when the
+                        // flow knows something.
+                        row[0] = return_flow[t]
+                            / (variance[t] * flow_squared[t]).sqrt();
+                        // The day's variance at 5 minutes against that
+                        // at one hour: above 0 if moves reverted within
+                        // the hour (noise), below 0 if they ran on.
+                        row[1] = (variance[t] / hourly[t]).ln();
+                        // The last quarter hour, which the hourly
+                        // candle mixes into the rest.
+                        row[2] = late_return[t] / sigma[t];
+                        row[3] = late_flow[t];
+                        // Trading in bursts (1 if even over the hour).
+                        row[4] = (12.0 * burst[t] / short as f64).ln();
                     }
                 }
             }

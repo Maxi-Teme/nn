@@ -52,6 +52,34 @@ pub struct Panel {
     /// how far the perpetual trades above (+) or below (-) the price of
     /// the coin itself, as a fraction. `NaN` where unknown.
     pub premium: Option<Array2<f64>>,
+    /// What happened inside each hour, from 5-minute candles, if the
+    /// coins came with it.
+    pub flow: Option<Flow>,
+}
+
+/// What happened inside each hour, per bar and coin, from the twelve
+/// 5-minute candles of the hour. `NaN` where unknown.
+///
+/// The signed flow of a 5-minute candle is what takers bought minus what
+/// they sold, as a share of the whole hour's traded value: `f = (2 *
+/// taker_buy - traded) / traded_in_hour`. `r` is the candle's log
+/// return.
+#[derive(Debug, Clone)]
+pub struct Flow {
+    /// `sum r^2`: the variance of the hour seen at 5 minutes.
+    pub variance: Array2<f64>,
+    /// `sum r * f`: how far prices went with the flow.
+    pub return_flow: Array2<f64>,
+    /// `sum f^2`.
+    pub flow_squared: Array2<f64>,
+    /// Log return of the last 15 minutes of the hour.
+    pub late_return: Array2<f64>,
+    /// Takers' net buying in the last 15 minutes, as a share of what
+    /// traded then (-1 all selling, +1 all buying).
+    pub late_flow: Array2<f64>,
+    /// Largest 5-minute share of the hour's traded value (1/12 if even,
+    /// 1 if all of it traded at once).
+    pub burst: Array2<f64>,
 }
 
 /// How traders are positioned, per bar and coin: the latest reading
@@ -93,6 +121,9 @@ pub struct CoinHistory {
     /// The premium per bar as `(open time in ms, premium at the close)`,
     /// which may be empty.
     pub premium: Vec<(i64, f64)>,
+    /// Hourly summaries of the 5-minute candles: open time of the hour,
+    /// then the six values of [`Flow`] in field order.
+    pub flow: Vec<(i64, [f64; 6])>,
 }
 
 impl CoinHistory {
@@ -120,12 +151,17 @@ impl CoinHistory {
             Some(text) => parse_funding(&text)?,
             None => Vec::new(),
         };
+        let flow = match optional("flow")? {
+            Some(text) => parse_values(&text)?,
+            None => Vec::new(),
+        };
         Ok(Self {
             symbol: symbol.to_owned(),
             candles,
             funding,
             positioning,
             premium,
+            flow,
         })
     }
 }
@@ -208,6 +244,14 @@ pub fn parse_funding(text: &str) -> io::Result<Vec<(i64, f64)>> {
 /// with or without a header line. Empty fields are readings the exchange
 /// did not record and become `NaN`.
 pub fn parse_positioning(text: &str) -> io::Result<Vec<(i64, [f64; 3])>> {
+    parse_values(text)
+}
+
+/// Parses rows of a time in ms and `N` numbers, with or without a header
+/// line. Empty fields become `NaN`.
+pub fn parse_values<const N: usize>(
+    text: &str,
+) -> io::Result<Vec<(i64, [f64; N])>> {
     let mut readings = Vec::new();
     for (number, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -221,7 +265,7 @@ pub fn parse_positioning(text: &str) -> io::Result<Vec<(i64, [f64; 3])>> {
             }
             return Err(invalid(format!("line {}: bad time", number + 1)));
         };
-        let mut values = [f64::NAN; 3];
+        let mut values = [f64::NAN; N];
         for (value, field) in values.iter_mut().zip(&fields[1..]) {
             if !field.is_empty() {
                 *value = field.parse().map_err(|_| {
@@ -292,6 +336,16 @@ impl Panel {
                 .iter()
                 .any(|part| !part.premium.is_empty())
                 .then(nan),
+            flow: parts.iter().any(|part| !part.flow.is_empty()).then(|| {
+                Flow {
+                    variance: nan(),
+                    return_flow: nan(),
+                    flow_squared: nan(),
+                    late_return: nan(),
+                    late_flow: nan(),
+                    burst: nan(),
+                }
+            }),
         };
 
         for (coin, part) in parts.iter().enumerate() {
@@ -360,6 +414,29 @@ impl Panel {
                     positioning.open_interest[at] = open_interest;
                     positioning.top_traders[at] = top_traders;
                     positioning.accounts[at] = accounts;
+                }
+            }
+            if let Some(flow) = &mut panel.flow {
+                for &(time, values) in &part.flow {
+                    let since_start = time - start_ms;
+                    if since_start < 0
+                        || since_start % step_ms != 0
+                        || since_start / step_ms >= bars as i64
+                    {
+                        continue;
+                    }
+                    let at = [(since_start / step_ms) as usize, coin];
+                    let tables = [
+                        &mut flow.variance,
+                        &mut flow.return_flow,
+                        &mut flow.flow_squared,
+                        &mut flow.late_return,
+                        &mut flow.late_flow,
+                        &mut flow.burst,
+                    ];
+                    for (table, value) in tables.into_iter().zip(values) {
+                        table[at] = value;
+                    }
                 }
             }
             if let Some(premium) = &mut panel.premium {

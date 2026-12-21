@@ -72,6 +72,23 @@ minutes for `--symbols all`):
     uv run scripts/download_market_data.py --symbols all --premium \
         --no-checksum --jobs 16
 
+`--flow` fetches 5-minute candles for the same coins as `--metrics`
+(monthly files: about 13 000 files, 3 to 4 GB, 20 to 40 minutes) and
+sums up every hour in `<SYMBOL>.flow.csv`:
+
+| column        | meaning                                                |
+|---------------|--------------------------------------------------------|
+| time_ms       | open time of the hour                                  |
+| variance      | sum of the squared 5-minute log returns                |
+| return_flow   | sum of 5-minute return times signed flow               |
+| flow_squared  | sum of the squared signed flows                        |
+| late_return   | log return of the last 15 minutes                      |
+| late_flow     | takers' net buying in the last 15 minutes, -1 to +1    |
+| burst         | largest 5-minute share of the hour's traded value      |
+
+The signed flow of a 5-minute candle is what takers bought minus what
+they sold, as a share of the hour's traded value.
+
 The premium is how far the perpetual trades above (+) or below (-) the
 price of the coin itself, as a fraction. The result is
 `<SYMBOL>.premium.csv` with `time_ms, premium`: the value at the close of
@@ -86,6 +103,7 @@ import csv
 import hashlib
 import http.client
 import io
+import math
 import re
 import sys
 import threading
@@ -388,6 +406,71 @@ def build_premium(symbol: str, args: argparse.Namespace) -> str:
     return f"{symbol}: {len(premium)} hours of premium index"
 
 
+def build_flow(symbol: str, args: argparse.Namespace) -> str:
+    prefix = f"data/futures/um/monthly/klines/{symbol}/5m/"
+    keys = sorted(
+        key
+        for key in list_keys(args.list_url, prefix)
+        if key.endswith(".zip") and month_of(key) >= args.start
+    )
+    if not keys:
+        return f"{symbol}: no 5-minute candles in the archive"
+    if args.dry_run:
+        return f"{symbol}: {len(keys)} months of 5-minute candles"
+    # open time -> (open, close, quote volume, taker buy quote volume)
+    candles: dict[int, tuple[float, float, float, float]] = {}
+    for key in keys:
+        for row in rows_of(download(args.base_url, key, args.checksum)):
+            candles[to_ms(row[0])] = (
+                float(row[1]), float(row[4]), float(row[7]), float(row[10])
+            )
+    hour_ms, step = 3_600_000, 300_000
+    hours: dict[int, list[int]] = defaultdict(list)
+    for time_ms in candles:
+        hours[time_ms - time_ms % hour_ms].append(time_ms)
+    rows = []
+    for hour in sorted(hours):
+        times = sorted(hours[hour])
+        traded = sum(candles[t][2] for t in times)
+        if len(times) < 10 or traded <= 0:
+            continue
+        variance = return_flow = flow_squared = 0.0
+        for t in times:
+            open_, close, quote, taker = candles[t]
+            before = candles.get(t - step, (0, open_, 0, 0))[1]
+            if before <= 0 or close <= 0:
+                continue
+            r = math.log(close / before)
+            f = (2 * taker - quote) / traded
+            variance += r * r
+            return_flow += r * f
+            flow_squared += f * f
+        # The last quarter hour: minutes 45 to 60.
+        late = [hour + 45 * 60_000 + i * step for i in range(3)]
+        start = candles.get(hour + 40 * 60_000)
+        if start and all(t in candles for t in late) and start[1] > 0:
+            late_return = f"{math.log(candles[late[-1]][1] / start[1]):.8g}"
+            quote = sum(candles[t][2] for t in late)
+            buy = sum(candles[t][3] for t in late)
+            late_flow = f"{(2 * buy - quote) / quote:.6g}" if quote > 0 else ""
+        else:
+            late_return = late_flow = ""
+        burst = max(candles[t][2] for t in times) / traded
+        rows.append([
+            hour, f"{variance:.8g}", f"{return_flow:.8g}",
+            f"{flow_squared:.8g}", late_return, late_flow, f"{burst:.6g}",
+        ])  # fmt: skip
+    out_dir = OUT / args.out_name
+    with open(out_dir / f"{symbol}.flow.csv", "w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(
+            "time_ms variance return_flow flow_squared late_return "
+            "late_flow burst".split()
+        )
+        writer.writerows(rows)
+    return f"{symbol}: {len(keys)} months, {len(rows)} hours of flow"
+
+
 def not_crypto() -> set[str]:
     """The perpetuals that do not follow a coin, as the example lists
     them; their positioning is not needed."""
@@ -466,6 +549,12 @@ def main() -> None:
         "this many most traded of some month",
     )
     parser.add_argument(
+        "--flow",
+        action="store_true",
+        help="fetch 5-minute candles and sum up what happened inside each "
+        "hour, for coins whose hourly candles are already downloaded",
+    )
+    parser.add_argument(
         "--premium",
         action="store_true",
         help="fetch the premium index (perpetual against the coin's own "
@@ -474,7 +563,8 @@ def main() -> None:
     args = parser.parse_args()
 
     everything = args.symbols.strip().lower() == "all"
-    if everything and (args.metrics or args.premium):
+    extra = args.metrics or args.premium or args.flow
+    if everything and extra:
         symbols = []  # chosen below, from the candles already there
     elif everything:
         symbols = list_symbols(args.list_url)
@@ -488,15 +578,20 @@ def main() -> None:
     suffix = "-all" if everything else ""
     args.out_name = f"binance-{args.interval}{suffix}"
     build = build_symbol
-    if args.metrics or args.premium:
-        build = build_metrics if args.metrics else build_premium
+    if extra:
+        if args.metrics:
+            build = build_metrics
+        elif args.flow:
+            build = build_flow
+        else:
+            build = build_premium
         out_dir = OUT / args.out_name
         have = sorted(
             name
             for name in (p.name.removesuffix(".csv") for p in out_dir.glob("*.csv"))
             if "." not in name
         )
-        if everything and args.metrics:
+        if everything and (args.metrics or args.flow):
             symbols = most_traded(out_dir, args.metrics_top)
             print(
                 f"{len(symbols)} coins were among the {args.metrics_top} "
