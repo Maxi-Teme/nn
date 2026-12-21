@@ -449,6 +449,27 @@ paid hours later; the premium itself shows the pressure as it is now.
 It adds three signals: the premium now and its average over the last
 day and week.
 
+### 6. Funding carry between two DEXs
+
+The ranking earns most of its money from funding, and loses it again on
+the price of the coins it shorts. The carry keeps the funding and drops
+the price: hold a coin long on the venue that pays less funding and
+short on the one that pays more. The two positions cancel each other's
+price moves, and what is left is the gap between the two rates.
+
+Hyperliquid and Lighter both pay funding every hour and serve its
+history through their APIs (Hyperliquid since May 2023, Lighter since
+January 2025). Fetch it for the coins listed on both, about 100:
+
+```sh
+uv run scripts/download_dex_funding.py
+```
+
+Both APIs are rate-limited, so this takes two to three hours, for only
+about 60 MB; the venues are fetched side by side and a second run only
+fetches what is new. The result is under `data/market/dex/`, one
+`<COIN>.funding.csv` per venue and coin.
+
 Rules that keep you from fooling yourself:
 
 - The network has to beat ridge regression and the fixed rules. Often it
