@@ -553,7 +553,7 @@ Nothing is tuned.
 
 Get daily closes since the 1970s to 1990s for metals, oil and gas, stock
 indices, currencies and US bonds, plus Bitcoin and Ether (a few MB, from
-FRED and Yahoo Finance):
+the Federal Reserve, the EIA and Yahoo Finance):
 
 ```sh
 uv run scripts/download_macro_data.py
