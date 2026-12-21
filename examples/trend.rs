@@ -158,6 +158,12 @@ fn main() {
             Rule::ALL.iter().map(|&r| (r, run(&crypto, r))).collect();
         print_rules(&panel, &books, per_year);
         print_by_period(&panel, &books, "year", |date| date[..4].to_owned());
+        // The one rule worth running live: spot coins or USDC, no funding.
+        print_holdings(
+            &panel,
+            &books[1].1,
+            "\"trend, long or out\" on crypto (spot, the rest in USDC)",
+        );
         let with: Vec<bool> =
             (0..panel.n_assets()).map(|a| panel.dex[a]).collect();
         println!("\nThe DEX assets with crypto added:");
@@ -168,28 +174,39 @@ fn main() {
 
     // What the rule holds now.
     let (_, latest) = &dex[2];
-    println!(
-        "\nWhat \"trend, long or short\" on the DEX assets holds after {} \
-         (share of the capital):",
-        panel.date(latest.last_decision)
+    print_holdings(
+        &panel,
+        latest,
+        "\"trend, long or short\" on the DEX assets",
     );
-    let mut held: Vec<(usize, f64)> = latest
-        .last_weights
-        .iter()
-        .copied()
-        .enumerate()
-        .filter(|(_, w)| *w != 0.0)
-        .collect();
-    held.sort_by(|a, b| b.1.total_cmp(&a.1));
-    for (asset, weight) in held {
-        println!("  {:<12} {:>+7.0}%", panel.names[asset], 100.0 * weight);
-    }
     println!(
         "\nThe rules were fixed before any result: 12-month trend (or 1, 3 and \
          12 months),\nsized by 60-day volatility, reset weekly, traded a day \
          late. Change them only\nfor a reason you could have given before \
          seeing these numbers."
     );
+}
+
+/// The positions of a rule's last decision, as shares of the capital.
+fn print_holdings(panel: &MacroPanel, book: &TrendBook, what: &str) {
+    println!(
+        "\nWhat {what} holds after {} (share of the capital):",
+        panel.date(book.last_decision)
+    );
+    let mut held: Vec<(usize, f64)> = book
+        .last_weights
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, w)| *w != 0.0)
+        .collect();
+    if held.is_empty() {
+        println!("  nothing");
+    }
+    held.sort_by(|a, b| b.1.total_cmp(&a.1));
+    for (asset, weight) in held {
+        println!("  {:<12} {:>+7.0}%", panel.names[asset], 100.0 * weight);
+    }
 }
 
 fn print_assets(panel: &MacroPanel, volatility: &ndarray::Array2<f64>) {
