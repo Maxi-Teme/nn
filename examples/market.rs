@@ -41,7 +41,8 @@
 //! long/short ratios, if `download_market_data.py --metrics` has fetched
 //! them) and `premium` (the perpetual against the coin's own price, with
 //! `--premium`) and `flow` (what happened inside the hours, from
-//! 5-minute candles, with `--flow`). `--signals none` or `--signals slow,risk` leaves groups
+//! 5-minute candles, with `--flow`) and `depth` (the order book, with
+//! `--depth`). `--signals none` or `--signals slow,risk` leaves groups
 //! out, to see what each is worth.
 //!
 //! `--holdout-days` leaves the most recent days out of everything. Use it
@@ -208,6 +209,9 @@ fn main() {
         if panel.flow.is_some() {
             names.push("flow");
         }
+        if panel.depth.is_some() {
+            names.push("depth");
+        }
         names.join(",")
     } else {
         signals
@@ -220,7 +224,7 @@ fn main() {
             FeatureGroup::parse(name).unwrap_or_else(|| {
                 eprintln!(
                     "--signals knows slow, risk, positioning, premium, \
-                     flow, auto and none, not {name}"
+                     flow, depth, auto and none, not {name}"
                 );
                 std::process::exit(1);
             })
@@ -269,6 +273,15 @@ fn main() {
             "--signals flow needs <SYMBOL>.flow.csv files in {}:\nrun \
              `uv run scripts/download_market_data.py --symbols all \
              --flow` first",
+            dir.display()
+        );
+        std::process::exit(1);
+    }
+    if groups.contains(&FeatureGroup::Depth) && panel.depth.is_none() {
+        eprintln!(
+            "--signals depth needs <SYMBOL>.depth.csv files in {}:\nrun \
+             `uv run scripts/download_market_data.py --symbols all \
+             --depth` first",
             dir.display()
         );
         std::process::exit(1);

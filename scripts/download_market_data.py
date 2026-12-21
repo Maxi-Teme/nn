@@ -89,6 +89,23 @@ sums up every hour in `<SYMBOL>.flow.csv`:
 The signed flow of a 5-minute candle is what takers bought minus what
 they sold, as a share of the hour's traded value.
 
+`--depth` fetches Binance's record of the order book: every 30 seconds
+since January 2023, how much money waits to buy within 1% and 5% below
+the price and to sell within 1% and 5% above it. One file per coin and
+day, about 0.5 MB each, so only the days a coin was among the
+`--depth-top` (30) most traded of the 30 days before are fetched, as the
+example's `--universe 30 --min-age-days 180` picks them: about 40 000
+files, 20 GB, an hour or more. `--drop-zips` deletes every file once it
+is summed up (the result is about 100 MB; a second run continues after
+the last hour written). `<SYMBOL>.depth.csv` holds the hourly average:
+
+| column  | meaning                                                 |
+|---------|---------------------------------------------------------|
+| time_ms | open time of the hour                                   |
+| bid_1   | USDT waiting to buy within 1% below the price           |
+| ask_1   | USDT waiting to sell within 1% above the price          |
+| bid_5, ask_5 | the same within 5%                                 |
+
 The premium is how far the perpetual trades above (+) or below (-) the
 price of the coin itself, as a fraction. The result is
 `<SYMBOL>.premium.csv` with `time_ms, premium`: the value at the close of
@@ -471,6 +488,120 @@ def build_flow(symbol: str, args: argparse.Namespace) -> str:
     return f"{symbol}: {len(keys)} months, {len(rows)} hours of flow"
 
 
+def day_of(key: str) -> str:
+    match = re.search(r"(\d{4}-\d{2}-\d{2})\.zip$", key)
+    return match.group(1) if match else ""
+
+
+def build_depth(symbol: str, args: argparse.Namespace) -> str:
+    out_dir = OUT / args.out_name
+    path = out_dir / f"{symbol}.depth.csv"
+    # A second run only adds the days after the last hour written.
+    last_hour = -1
+    if path.exists():
+        with open(path, newline="") as file:
+            for row in csv.reader(file):
+                if row and row[0].isdigit():
+                    last_hour = int(row[0])
+    days = args.depth_days.get(symbol) if args.depth_days else None
+    keys = sorted(
+        key
+        for key in list_keys(
+            args.list_url, f"data/futures/um/daily/bookDepth/{symbol}/"
+        )
+        if key.endswith(".zip")
+        and day_of(key) >= args.start
+        and (days is None or day_of(key) in days)
+    )
+    if args.dry_run:
+        return f"{symbol}: {len(keys)} days of order book depth"
+    rows = []
+    for key in keys:
+        day = day_of(key)
+        if hour_of(f"{day} 23:00:00") <= last_hour:
+            continue
+        zip_path = download(args.base_url, key, args.checksum)
+        # Per hour and level: the sum and count of the notional, to
+        # average over the snapshots of the hour.
+        sums: dict[int, dict[float, list[float]]] = defaultdict(dict)
+        for row in rows_of(zip_path):
+            # timestamp, percentage, depth, notional
+            level = float(row[1])
+            if level not in (-5.0, -1.0, 1.0, 5.0):
+                continue
+            hour = hour_of(row[0])
+            cell = sums[hour].setdefault(level, [0.0, 0])
+            cell[0] += float(row[3])
+            cell[1] += 1
+        if args.drop_zips:
+            zip_path.unlink()
+        for hour in sorted(sums):
+            levels = sums[hour]
+            mean = [
+                f"{levels[x][0] / levels[x][1]:.6g}" if x in levels else ""
+                for x in (-1.0, 1.0, -5.0, 5.0)
+            ]
+            if hour > last_hour:
+                rows.append([hour, *mean])
+    new = not path.exists()
+    with open(path, "a", newline="") as file:
+        writer = csv.writer(file)
+        if new:
+            writer.writerow("time_ms bid_1 ask_1 bid_5 ask_5".split())
+        writer.writerows(rows)
+    return f"{symbol}: {len(keys)} days, {len(rows)} new hours of depth"
+
+
+def members_by_day(out_dir: Path, top: int, min_age_days: int) -> dict:
+    """For every coin, the days (YYYY-MM-DD) on which it was among the
+    `top` most traded over the 30 days before, listed for at least
+    `min_age_days`, and the day before each (for day-long averages): the
+    same choice as the example's `--universe`."""
+    daily: dict[str, dict[int, float]] = {}
+    skipped = not_crypto()
+    for path in sorted(out_dir.glob("*.csv")):
+        symbol = path.name.removesuffix(".csv")
+        if "." in symbol or symbol in skipped:
+            continue
+        volume: dict[int, float] = defaultdict(float)
+        with open(path, newline="") as file:
+            rows = csv.reader(file)
+            next(rows, None)
+            for row in rows:
+                volume[int(row[0]) // 86_400_000] += float(row[6])
+        if volume:
+            daily[symbol] = volume
+    first = min(min(v) for v in daily.values())
+    last = max(max(v) for v in daily.values())
+    # Running totals, so that a 30-day sum is one subtraction.
+    totals: dict[str, list[float]] = {}
+    for symbol, volume in daily.items():
+        running, total = [], 0.0
+        for day in range(first, last + 2):
+            running.append(total)
+            total += volume.get(day, 0.0)
+        totals[symbol] = running
+    listed = {symbol: min(volume) for symbol, volume in daily.items()}
+    members: dict[str, set[str]] = defaultdict(set)
+
+    def name(day: int) -> str:
+        return time.strftime("%Y-%m-%d", time.gmtime(day * 86_400))
+
+    for day in range(first + 30, last + 1):
+        at = day - first
+        ranked = sorted(
+            (
+                (totals[symbol][at] - totals[symbol][at - 30], symbol)
+                for symbol in daily
+                if day - listed[symbol] >= max(min_age_days, 30)
+            ),
+            reverse=True,
+        )
+        for _, symbol in ranked[:top]:
+            members[symbol].update((name(day), name(day - 1)))
+    return members
+
+
 def not_crypto() -> set[str]:
     """The perpetuals that do not follow a coin, as the example lists
     them; their positioning is not needed."""
@@ -555,6 +686,24 @@ def main() -> None:
         "hour, for coins whose hourly candles are already downloaded",
     )
     parser.add_argument(
+        "--depth",
+        action="store_true",
+        help="fetch order book depth (daily files, from 2023) for the days "
+        "a coin was among the --depth-top most traded",
+    )
+    parser.add_argument("--depth-top", type=int, default=30)
+    parser.add_argument(
+        "--min-age-days",
+        type=int,
+        default=180,
+        help="with --depth: as the example's --min-age-days",
+    )
+    parser.add_argument(
+        "--drop-zips",
+        action="store_true",
+        help="with --depth: delete every zip once it is summed up",
+    )
+    parser.add_argument(
         "--premium",
         action="store_true",
         help="fetch the premium index (perpetual against the coin's own "
@@ -563,7 +712,7 @@ def main() -> None:
     args = parser.parse_args()
 
     everything = args.symbols.strip().lower() == "all"
-    extra = args.metrics or args.premium or args.flow
+    extra = args.metrics or args.premium or args.flow or args.depth
     if everything and extra:
         symbols = []  # chosen below, from the candles already there
     elif everything:
@@ -581,6 +730,8 @@ def main() -> None:
     if extra:
         if args.metrics:
             build = build_metrics
+        elif args.depth:
+            build = build_depth
         elif args.flow:
             build = build_flow
         else:
@@ -591,7 +742,19 @@ def main() -> None:
             for name in (p.name.removesuffix(".csv") for p in out_dir.glob("*.csv"))
             if "." not in name
         )
-        if everything and (args.metrics or args.flow):
+        args.depth_days = None
+        if everything and args.depth:
+            args.depth_days = members_by_day(
+                out_dir, args.depth_top, args.min_age_days
+            )
+            symbols = sorted(args.depth_days)
+            days = sum(len(d) for d in args.depth_days.values())
+            print(
+                f"{len(symbols)} coins were among the {args.depth_top} most "
+                f"traded on some day; up to {days} files of about 0.5 MB",
+                flush=True,
+            )
+        elif everything and (args.metrics or args.flow):
             symbols = most_traded(out_dir, args.metrics_top)
             print(
                 f"{len(symbols)} coins were among the {args.metrics_top} "

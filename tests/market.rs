@@ -12,7 +12,7 @@ use nn::market::{
     build_dataset, build_dataset_for, format_time, load_universe, not_crypto,
     parse_candles, parse_funding, top_by_volume, train,
 };
-use nn::market::{Flow, Positioning, parse_positioning};
+use nn::market::{Depth, Flow, Positioning, parse_positioning};
 
 /// A small deterministic random generator (xorshift), so the synthetic
 /// markets are the same on every run.
@@ -68,6 +68,7 @@ fn synthetic_panel(bars: usize, coins: usize, signal: f64, seed: u64) -> Panel {
                 positioning: Vec::new(),
                 premium: Vec::new(),
                 flow: Vec::new(),
+                depth: Vec::new(),
             }
         })
         .collect();
@@ -145,6 +146,7 @@ fn panel_aligns_coins_and_funding() {
                 // The premium at the close of bars 0 and 2.
                 premium: vec![(0, 0.0004), (2 * HOUR_MS, -0.0002)],
                 flow: Vec::new(),
+                depth: Vec::new(),
             },
             CoinHistory {
                 symbol: "B".into(),
@@ -153,6 +155,7 @@ fn panel_aligns_coins_and_funding() {
                 positioning: Vec::new(),
                 premium: Vec::new(),
                 flow: Vec::new(),
+                depth: Vec::new(),
             },
         ],
         HOUR_MS,
@@ -539,6 +542,85 @@ fn flow_signals_compare_coins_and_use_the_past_only() {
         dataset.x.slice(s![rows.clone(), ..]),
         after.x.slice(s![rows, ..]),
         "flow signals changed when only the future changed"
+    );
+}
+
+/// Order book signals: values that can be reasoned out, "average" for
+/// a coin without a book, and nothing from the future.
+#[test]
+fn depth_signals_compare_coins_and_use_the_past_only() {
+    let config = FeatureConfig {
+        long_window: 48,
+        short_window: 12,
+        slow_window: 60,
+        groups: vec![FeatureGroup::Depth],
+        ..FeatureConfig::default()
+    };
+    assert_eq!(FeatureGroup::parse("depth"), Some(FeatureGroup::Depth));
+    let mut panel = synthetic_panel(200, 6, 0.0, 34);
+    // A book of 1 M on either side within 1% and 4 M within 5%, except:
+    // coin 1 has twice as much waiting to buy near the price, coin 2's
+    // book halved from bar 95 on, and coin 5 has no record.
+    let full = |value: f64| Array2::from_elem((200, 6), value);
+    let mut bid_1 = full(1e6);
+    bid_1.column_mut(1).fill(2e6);
+    let mut ask_1 = full(1e6);
+    bid_1.slice_mut(s![95.., 2]).fill(0.5e6);
+    ask_1.slice_mut(s![95.., 2]).fill(0.5e6);
+    let mut depth = Depth {
+        bid_1,
+        ask_1,
+        bid_5: full(4e6),
+        ask_5: full(4e6),
+    };
+    for table in [
+        &mut depth.bid_1,
+        &mut depth.ask_1,
+        &mut depth.bid_5,
+        &mut depth.ask_5,
+    ] {
+        table.column_mut(5).fill(f64::NAN);
+    }
+    panel.depth = Some(depth);
+    let dataset = build_dataset(&panel, &config);
+    assert_eq!(dataset.n_features(), 15 + 5 + 10);
+    let at = |bar: usize, coin: usize, name: &str| {
+        let column = dataset
+            .feature_names
+            .iter()
+            .position(|n| n == name)
+            .unwrap();
+        let row = dataset
+            .rows(&(bar..bar + 1))
+            .find(|&row| dataset.coin[row] == coin)
+            .unwrap();
+        wide(dataset.x[[row, column]])
+    };
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let two = 2f64.ln();
+    assert!(close(at(100, 1, "book_imbalance"), 0.8 * two));
+    assert!(close(at(100, 0, "book_imbalance"), -0.2 * two));
+    assert_eq!(at(100, 5, "book_imbalance"), 0.0, "no record: average");
+    // Coin 2's book is half its day's average five bars after the drop
+    // (12 bars, 5 of them halved: the average is 19/24 of the old book).
+    let change = (0.5f64 / (19.0 / 24.0)).ln();
+    assert!(close(at(99, 2, "book_change"), 0.8 * change));
+    // A day later it is the new normal.
+    assert!(close(at(110, 2, "book_change"), 0.0));
+
+    let mut changed = panel.clone();
+    if let Some(depth) = &mut changed.depth {
+        depth
+            .bid_1
+            .slice_mut(s![151.., ..])
+            .mapv_inplace(|v| v * 3.0);
+    }
+    let after = build_dataset(&changed, &config);
+    let rows = dataset.rows(&(0..151));
+    assert_eq!(
+        dataset.x.slice(s![rows.clone(), ..]),
+        after.x.slice(s![rows, ..]),
+        "depth signals changed when only the future changed"
     );
 }
 
@@ -1039,6 +1121,7 @@ fn backtest_counts_price_funding_and_costs() {
         positioning: None,
         premium: None,
         flow: None,
+        depth: None,
     };
     let sigma = Array2::from_elem((3, 2), 0.01);
     // Bar 0: long A, short B. Bar 1: the opposite.
@@ -1145,6 +1228,7 @@ fn backtest_holds_a_coin_until_it_stops_trading() {
         positioning: None,
         premium: None,
         flow: None,
+        depth: None,
     };
     let sigma = Array2::from_elem((4, 3), 0.01);
     // The model likes C: weights -0.25, -0.25, +0.5. It keeps saying so

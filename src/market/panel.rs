@@ -55,6 +55,22 @@ pub struct Panel {
     /// What happened inside each hour, from 5-minute candles, if the
     /// coins came with it.
     pub flow: Option<Flow>,
+    /// The order book, if the coins came with it.
+    pub depth: Option<Depth>,
+}
+
+/// How much money waited in the order book, per bar and coin: the
+/// average over the bar of Binance's snapshots, in USDT. `NaN` where
+/// unknown.
+#[derive(Debug, Clone)]
+pub struct Depth {
+    /// Bids within 1% below the price.
+    pub bid_1: Array2<f64>,
+    /// Asks within 1% above the price.
+    pub ask_1: Array2<f64>,
+    /// The same within 5%.
+    pub bid_5: Array2<f64>,
+    pub ask_5: Array2<f64>,
 }
 
 /// What happened inside each hour, per bar and coin, from the twelve
@@ -124,6 +140,9 @@ pub struct CoinHistory {
     /// Hourly summaries of the 5-minute candles: open time of the hour,
     /// then the six values of [`Flow`] in field order.
     pub flow: Vec<(i64, [f64; 6])>,
+    /// Hourly order book depth: open time of the hour, then the four
+    /// values of [`Depth`] in field order.
+    pub depth: Vec<(i64, [f64; 4])>,
 }
 
 impl CoinHistory {
@@ -155,6 +174,10 @@ impl CoinHistory {
             Some(text) => parse_values(&text)?,
             None => Vec::new(),
         };
+        let depth = match optional("depth")? {
+            Some(text) => parse_values(&text)?,
+            None => Vec::new(),
+        };
         Ok(Self {
             symbol: symbol.to_owned(),
             candles,
@@ -162,6 +185,7 @@ impl CoinHistory {
             positioning,
             premium,
             flow,
+            depth,
         })
     }
 }
@@ -346,6 +370,14 @@ impl Panel {
                     burst: nan(),
                 }
             }),
+            depth: parts.iter().any(|part| !part.depth.is_empty()).then(|| {
+                Depth {
+                    bid_1: nan(),
+                    ask_1: nan(),
+                    bid_5: nan(),
+                    ask_5: nan(),
+                }
+            }),
         };
 
         for (coin, part) in parts.iter().enumerate() {
@@ -433,6 +465,27 @@ impl Panel {
                         &mut flow.late_return,
                         &mut flow.late_flow,
                         &mut flow.burst,
+                    ];
+                    for (table, value) in tables.into_iter().zip(values) {
+                        table[at] = value;
+                    }
+                }
+            }
+            if let Some(depth) = &mut panel.depth {
+                for &(time, values) in &part.depth {
+                    let since_start = time - start_ms;
+                    if since_start < 0
+                        || since_start % step_ms != 0
+                        || since_start / step_ms >= bars as i64
+                    {
+                        continue;
+                    }
+                    let at = [(since_start / step_ms) as usize, coin];
+                    let tables = [
+                        &mut depth.bid_1,
+                        &mut depth.ask_1,
+                        &mut depth.bid_5,
+                        &mut depth.ask_5,
                     ];
                     for (table, value) in tables.into_iter().zip(values) {
                         table[at] = value;

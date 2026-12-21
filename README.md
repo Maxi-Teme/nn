@@ -339,7 +339,7 @@ minutes.
 | `--horizon` | 1 | bars a prediction is held |
 | `--delay` | 0 | bars between prediction and trade; 1 is a harsh check |
 | `--cost-bps` | 1.0 | cost per unit traded, in hundredths of a percent |
-| `--signals` | auto | optional signal groups on top of the basic ones: `slow` (last one to three months, coin age), `risk` (how wild, how heavily traded, how tied to the market), `positioning` (open interest, long/short ratios), `premium` (perpetual against the coin's own price) and `flow` (inside the hours, from 5-minute candles), all from step 5. `auto` takes every group the folder has data for, `none` the basic ones alone |
+| `--signals` | auto | optional signal groups on top of the basic ones: `slow` (last one to three months, coin age), `risk` (how wild, how heavily traded, how tied to the market), `positioning` (open interest, long/short ratios), `premium` (perpetual against the coin's own price) `flow` (inside the hours, from 5-minute candles) and `depth` (order book), all from step 5. `auto` takes every group the folder has data for, `none` the basic ones alone |
 | `--target` | total | what the models learn to predict: `total` is the price change minus the funding paid while holding, `price` the price change alone |
 | `--holdout-days` | 0 | most recent days kept out of everything |
 | `--train-days`, `--validation-days`, `--test-days` | 365, 60, 60 | fold layout |
@@ -464,6 +464,24 @@ the day's moves reverted within the hour or ran on, the move and the
 takers' net buying in the last quarter hour, and whether trading came
 in bursts. The raw trades behind this are far too large to fetch (BTC
 alone is 46 GB), so 5 minutes is as fine as it gets here.
+
+The order book is the largest download and optional:
+
+```sh
+uv run scripts/download_market_data.py --symbols all --depth --no-checksum --jobs 16 --drop-zips
+```
+
+Binance records every 30 seconds how much money waits to buy within 1%
+and 5% below the price and to sell above it, since January 2023, one
+file of about 0.5 MB per coin and day. Only the days a coin was among
+the 30 most traded (listed for 180 days, as `--universe 30
+--min-age-days 180` picks them) are fetched: about 40 000 files, 20 GB,
+an hour or more. `--drop-zips` deletes each file once it is summed up
+into `<SYMBOL>.depth.csv` (about 100 MB in all); without it the files
+stay on disk. Five signals: whether more waits to buy or to sell near
+the price and further out, how that tilt changed over the day, how deep
+the book is against an hour of trading, and whether liquidity was
+pulled. Before 2023 there is no book and every coin counts as average.
 
 ### 6. Funding carry between two DEXs
 

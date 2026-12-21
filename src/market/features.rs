@@ -157,11 +157,17 @@ pub enum FeatureGroup {
     /// and whether trading came in bursts. Needs a panel with
     /// [`Panel::flow`](super::Panel::flow).
     Flow,
+    /// The order book: whether more money waits to buy or to sell near
+    /// the price, how that changed over the day, and how deep the book
+    /// is against what trades. Needs a panel with
+    /// [`Panel::depth`](super::Panel::depth), which Binance has from
+    /// 2023 on.
+    Depth,
 }
 
 impl FeatureGroup {
     /// The group called `name` (`slow`, `risk`, `positioning`,
-    /// `premium`, `flow`).
+    /// `premium`, `flow`, `depth`).
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "slow" => Some(Self::Slow),
@@ -169,6 +175,7 @@ impl FeatureGroup {
             "positioning" => Some(Self::Positioning),
             "premium" => Some(Self::Premium),
             "flow" => Some(Self::Flow),
+            "depth" => Some(Self::Depth),
             _ => None,
         }
     }
@@ -208,6 +215,13 @@ impl FeatureGroup {
                 "late_move",
                 "late_flow",
                 "burst",
+            ],
+            Self::Depth => &[
+                "book_imbalance",
+                "book_imbalance_wide",
+                "imbalance_change",
+                "book_to_volume",
+                "book_change",
             ],
         }
     }
@@ -646,6 +660,34 @@ fn group_features(
                         row[3] = late_flow[t];
                         // Trading in bursts (1 if even over the hour).
                         row[4] = (12.0 * burst[t] / short as f64).ln();
+                    }
+                }
+            }
+            FeatureGroup::Depth => {
+                if let Some(depth) = &panel.depth {
+                    let (bid_1, ask_1) =
+                        (column(&depth.bid_1), column(&depth.ask_1));
+                    let (bid_5, ask_5) =
+                        (column(&depth.bid_5), column(&depth.ask_5));
+                    let lean = map(&|t| (bid_1[t] / ask_1[t]).ln());
+                    let book = map(&|t| bid_1[t] + ask_1[t]);
+                    let (lean_day, book_day) =
+                        (rolling_sum(&lean, short), rolling_sum(&book, short));
+                    let volume_day = rolling_sum(&volume, short);
+                    let n = short as f64;
+                    for t in short..bars {
+                        let row = &mut out[t * width + offset..];
+                        // More waiting to buy than to sell near the
+                        // price (above 0), and further out.
+                        row[0] = lean[t];
+                        row[1] = (bid_5[t] / ask_5[t]).ln();
+                        // Has the book tilted over the day?
+                        row[2] = lean[t] - lean_day[t] / n;
+                        // How much waits within 1% against what trades
+                        // in an hour: a thin book moves on little money.
+                        row[3] = (book[t] / (volume_day[t] / n)).ln();
+                        // Liquidity pulled or added over the day.
+                        row[4] = (book[t] / (book_day[t] / n)).ln();
                     }
                 }
             }
