@@ -62,6 +62,29 @@ fn venues_meet_on_the_hour_and_the_gap_is_a_minus_b() {
 }
 
 #[test]
+fn delisted_hours_with_zero_rate_and_premium_are_not_listed() {
+    // Coin delisted on venue a after hour 1: rate and premium stay 0.
+    // A rate of exactly 0 without a premium (venue b rounds) still counts.
+    let a = vec![vec![
+        (0, 2e-5, 1e-4),
+        (HOUR_MS, 1e-5, 0.0),
+        (2 * HOUR_MS, 0.0, 0.0),
+        (3 * HOUR_MS, 0.0, 0.0),
+    ]];
+    let b = vec![hourly(&[0.0, 0.0, 9e-4, 9e-4])];
+    let panel = FundingPanel::from_payments(
+        vec!["X".into()],
+        ["a".into(), "b".into()],
+        &a,
+        &b,
+    );
+    let gap = panel.gap();
+    assert!((gap[[0, 0]] - 2e-5).abs() < 1e-15);
+    assert!((gap[[1, 0]] - 1e-5).abs() < 1e-15);
+    assert!(gap[[2, 0]].is_nan() && gap[[3, 0]].is_nan());
+}
+
+#[test]
 fn trailing_means_look_back_and_forward_means_look_ahead() {
     let table = array![[1.0], [2.0], [f64::NAN], [4.0], [5.0], [6.0]];
     let back = trailing_mean(&table, 2);

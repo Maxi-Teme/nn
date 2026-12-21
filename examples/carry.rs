@@ -12,7 +12,10 @@
 //! ```sh
 //! cargo run --release --example carry
 //! cargo run --release --example carry -- --slots 5 --cost-a-bps 2.5
+//! cargo run --release --example carry -- --coins BTC,ETH,SOL --cost-b-bps 5
 //! ```
+//!
+//! `--coins` keeps only the listed coins, `--exclude` drops some.
 //!
 //! Two ways to decide which coins to hold are tested walking forward
 //! through time, each on data it has not seen: a rule (hold the coins
@@ -54,6 +57,8 @@ fn main() {
     let cost_a: f64 = args.get("cost-a-bps", 5.5);
     let cost_b: f64 = args.get("cost-b-bps", 1.0);
     let delay: usize = args.get("delay", 0);
+    let only: String = args.get("coins", String::new());
+    let exclude: String = args.get("exclude", String::new());
     let train_days: usize = args.get("train-days", 90);
     let validation_days: usize = args.get("validation-days", 60);
     let test_days: usize = args.get("test-days", 30);
@@ -72,6 +77,21 @@ fn main() {
         );
         std::process::exit(1);
     });
+    let list = |text: &str| -> Vec<String> {
+        text.split(',')
+            .map(|c| c.trim().to_uppercase())
+            .filter(|c| !c.is_empty())
+            .collect()
+    };
+    let (only, exclude) = (list(&only), list(&exclude));
+    let panel = panel.only(|coin| {
+        let coin = coin.to_uppercase();
+        (only.is_empty() || only.contains(&coin)) && !exclude.contains(&coin)
+    });
+    if panel.n_coins() == 0 {
+        eprintln!("no coin left after --coins / --exclude");
+        std::process::exit(1);
+    }
     let round_trip = 2.0 * (cost_a + cost_b) * 1e-4;
     let gap = panel.gap();
     let both = |t: usize| {

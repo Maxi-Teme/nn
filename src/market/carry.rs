@@ -93,7 +93,9 @@ pub fn parse_payments(text: &str) -> io::Result<Payments> {
 impl FundingPanel {
     /// Puts the payments of the coins on one hourly clock. `a[i]` and
     /// `b[i]` are coin `i` on the two venues. Times are rounded to the
-    /// hour: venues stamp a payment a few milliseconds after it.
+    /// hour: venues stamp a payment a few milliseconds after it. Rows
+    /// with rate and premium both exactly 0 (Hyperliquid's delisted
+    /// coins) count as hours the venue did not list the coin.
     ///
     /// # Panics
     ///
@@ -126,6 +128,12 @@ impl FundingPanel {
         for (venue, lists) in [a, b].into_iter().enumerate() {
             for (coin, rows) in lists.iter().enumerate() {
                 for &(time, rate, premium) in rows {
+                    // Hyperliquid keeps reporting a delisted coin every
+                    // hour with rate and premium exactly 0; no live market
+                    // pays exactly that. Count those hours as not listed.
+                    if rate == 0.0 && premium == 0.0 {
+                        continue;
+                    }
                     let bar = (hour(time) - first) as usize;
                     panel.rates[venue][[bar, coin]] = rate;
                     if venue == 0 {
@@ -180,6 +188,23 @@ impl FundingPanel {
             &a,
             &b,
         ))
+    }
+
+    /// The same panel with only the coins `keep` accepts.
+    #[must_use]
+    pub fn only(&self, keep: impl Fn(&str) -> bool) -> Self {
+        let columns: Vec<usize> = (0..self.n_coins())
+            .filter(|&c| keep(&self.coins[c]))
+            .collect();
+        let pick =
+            |table: &Array2<f64>| table.select(ndarray::Axis(1), &columns);
+        Self {
+            coins: columns.iter().map(|&c| self.coins[c].clone()).collect(),
+            venues: self.venues.clone(),
+            start_ms: self.start_ms,
+            rates: [pick(&self.rates[0]), pick(&self.rates[1])],
+            premium: pick(&self.premium),
+        }
     }
 
     pub fn n_bars(&self) -> usize {
