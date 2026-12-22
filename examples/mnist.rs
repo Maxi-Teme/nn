@@ -186,7 +186,7 @@ fn run(
             let x = select_rows(x_train, &batch);
             let y = select_rows(y_train, &batch);
             model.set_learning_rate(schedule.at(step));
-            loss_sum += model.fit(&x, &y)? as f64;
+            loss_sum += wide(model.fit(&x, &y)?);
             train_time += start.elapsed();
             step += 1;
             loss_count += 1;
@@ -285,13 +285,10 @@ fn evaluate(
                 },
             );
             correct += usize::from(best == label);
-            let log_sum: f64 = row
-                .iter()
-                .map(|&v| ((v - max) as f64).exp())
-                .sum::<f64>()
-                .ln()
-                + max as f64;
-            loss += log_sum - row[label] as f64;
+            let log_sum: f64 =
+                row.iter().map(|&v| wide(v - max).exp()).sum::<f64>().ln()
+                    + wide(max);
+            loss += log_sum - wide(row[label]);
         }
     }
     let n = x.nrows() as f64;
@@ -661,4 +658,11 @@ fn duration(seconds: f64) -> String {
     } else {
         format!("{seconds:.1} s")
     }
+}
+
+/// A tensor number as `f64`, for sums over many values. (`Float` is
+/// already `f64` with the `f64` feature, hence the allow.)
+#[allow(clippy::unnecessary_cast)]
+fn wide(v: Float) -> f64 {
+    v as f64
 }
