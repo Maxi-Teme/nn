@@ -6,8 +6,9 @@ use std::fmt;
 pub enum NNError {
     /// Reading or writing a model file failed.
     FileSystem(std::io::Error),
-    /// A model file could not be (de)serialized.
-    Serde(serde_json::Error),
+    /// A model file could not be written or read: wrong format, another
+    /// type, or a build with different number width.
+    Format { path: String, message: String },
     /// The model has no layers.
     EmptyModel,
     /// An array did not have the expected shape.
@@ -30,7 +31,9 @@ impl fmt::Display for NNError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::FileSystem(e) => write!(f, "file system error: {e}"),
-            Self::Serde(e) => write!(f, "serialization error: {e}"),
+            Self::Format { path, message } => {
+                write!(f, "cannot use model file {path}: {message}")
+            }
             Self::EmptyModel => write!(f, "model has no layers"),
             Self::ShapeMismatch {
                 what,
@@ -56,7 +59,6 @@ impl std::error::Error for NNError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::FileSystem(e) => Some(e),
-            Self::Serde(e) => Some(e),
             _ => None,
         }
     }
@@ -65,11 +67,5 @@ impl std::error::Error for NNError {
 impl From<std::io::Error> for NNError {
     fn from(e: std::io::Error) -> Self {
         Self::FileSystem(e)
-    }
-}
-
-impl From<serde_json::Error> for NNError {
-    fn from(e: serde_json::Error) -> Self {
-        Self::Serde(e)
     }
 }

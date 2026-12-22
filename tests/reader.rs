@@ -196,7 +196,7 @@ fn answers_are_whole_words_and_not_question_words() {
 fn reader_save_load_round_trip() {
     let bpe = byte_tokenizer();
     let reader = tiny_reader(&bpe);
-    let path = common::temp_path("reader.json");
+    let path = common::temp_path("reader.nn");
     reader.save(&path).unwrap();
     let loaded = Reader::load(&path).unwrap();
     let (q, p) = (bytes("who?"), bytes("an answer here"));

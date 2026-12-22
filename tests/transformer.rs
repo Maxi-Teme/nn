@@ -284,8 +284,7 @@ fn adam_state_survives_saving() {
     };
     step(&mut optimizer, &mut rng);
     let mut restored: Optimizer =
-        serde_json::from_str(&serde_json::to_string(&optimizer).unwrap())
-            .unwrap();
+        common::round_trip(&optimizer, "optimizer_state");
     let before: Vec<_> = params.iter().map(|p| p.value().clone()).collect();
     step(&mut optimizer, &mut rng.clone());
     let after_original: Vec<_> =

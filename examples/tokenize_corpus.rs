@@ -11,11 +11,11 @@
 //!    so it runs on a sample, not on gigabytes).
 //! 2. Encodes every document, on all cores, and appends the end-of-text
 //!    token after each one, so the model sees where documents stop.
-//! 3. Writes `dir/tokens/`: `tokenizer.json` (the BPE merges),
+//! 3. Writes `dir/tokens/`: `tokenizer.nn` (the BPE merges),
 //!    `train.bin` and `val.bin` (`u16` ids, see `nn::text::TokenFile`) and
 //!    `meta.json` (vocabulary size, end-of-text id, token counts).
 //!
-//! An existing `tokenizer.json` is reused, so the vocabulary stays the same
+//! An existing `tokenizer.nn` is reused, so the vocabulary stays the same
 //! when the corpus is rebuilt; delete it to learn a new one.
 //!
 //! Options: --vocab [4096] BPE tokens (the end-of-text token comes on top),
@@ -67,7 +67,7 @@ fn main() -> Result<(), NNError> {
     let out = dir.join("tokens");
     std::fs::create_dir_all(&out)?;
 
-    let tokenizer_path = out.join("tokenizer.json");
+    let tokenizer_path = out.join("tokenizer.nn");
     let bpe = if tokenizer_path.exists() {
         let bpe = Bpe::load(&tokenizer_path)?;
         println!(
@@ -109,7 +109,8 @@ fn main() -> Result<(), NNError> {
         bytes_per_token: train_bytes as f64 / train_tokens.max(1) as f64,
     };
     let meta_path = out.join("meta.json");
-    serde_json::to_writer_pretty(File::create(&meta_path)?, &meta)?;
+    serde_json::to_writer_pretty(File::create(&meta_path)?, &meta)
+        .map_err(std::io::Error::from)?;
     println!(
         "\ntrain: {:.1} M tokens ({train_documents} documents)\n\
          val:   {:.2} M tokens ({val_documents} documents)\n\

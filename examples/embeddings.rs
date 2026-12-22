@@ -114,9 +114,9 @@ fn main() -> Result<(), NNError> {
     }
 
     std::fs::create_dir_all("data/models")?;
-    bpe.save("data/models/bpe.json")?;
-    model.save("data/models/word2vec.json")?;
-    println!("\nsaved data/models/bpe.json and data/models/word2vec.json");
+    bpe.save("data/models/bpe.nn")?;
+    model.save("data/models/word2vec.nn")?;
+    println!("\nsaved data/models/bpe.nn and data/models/word2vec.nn");
 
     Ok(())
 }

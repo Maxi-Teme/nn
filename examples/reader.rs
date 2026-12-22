@@ -3,7 +3,7 @@
 //! cargo run --release --example reader [--option value ...]
 //!
 //! Builds on the retrieval example (step 5); run that first, it saves
-//! `data/models/retrieval.json` with the tokenizer, the encoder and the
+//! `data/models/retrieval.nn` with the tokenizer, the encoder and the
 //! passages.
 //!
 //! 1. Makes question-answer pairs out of the passages themselves, with
@@ -21,18 +21,18 @@
 //!
 //! Options (defaults in brackets):
 //!
-//! - input: --retrieval [data/models/retrieval.json]
+//! - input: --retrieval [data/models/retrieval.nn]
 //! - model: --dim [128] --layers [2] --heads [4] --max-question [48]
 //!   --max-len [176] tokens (question, separator and passage)
 //! - training: --steps [2000] --batch [16] --lr [0.0005]
 //!   --eval-every [250] --max-span [4] tokens
-//! - files: --save [data/models/reader.json]; --load PATH skips training
+//! - files: --save [data/models/reader.nn]; --load PATH skips training
 //! - questions: --question "first?|second?" (default: a few about the
 //!   maths books), --passages [5] per search method, --max-answer [8]
 //!   tokens, --interactive [false] to type questions
 //!
 //! Ask your own questions about a trained reader:
-//! `--load data/models/reader.json --interactive true`.
+//! `--load data/models/reader.nn --interactive true`.
 
 mod common;
 
@@ -61,7 +61,7 @@ Who discovered non-Euclidean geometry?";
 fn main() -> Result<(), NNError> {
     let mut args = common::Args::parse();
     let retrieval_path: String =
-        args.get("retrieval", "data/models/retrieval.json".to_owned());
+        args.get("retrieval", "data/models/retrieval.nn".to_owned());
     let dim = args.get("dim", 128);
     let n_layers = args.get("layers", 2);
     let n_heads = args.get("heads", 4);
@@ -73,7 +73,7 @@ fn main() -> Result<(), NNError> {
     let eval_every = args.get("eval-every", 250).max(1);
     let max_span = args.get("max-span", 4);
     let save_path: String =
-        args.get("save", "data/models/reader.json".to_owned());
+        args.get("save", "data/models/reader.nn".to_owned());
     let load_path = args.get_opt("load");
     let questions: String = args.get("question", QUESTIONS.to_owned());
     let n_passages = args.get("passages", 5);

@@ -6,7 +6,6 @@ rust-version = "1.85"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
 ndarray = { version = "0.17", features = ["serde", "matrixmultiply-threading", "rayon"] }
 ndarray-rand = "0.16"
 ndarray-stats = "0.7"
@@ -17,6 +16,8 @@ memmap2 = "0.9"
 # Only with the `accelerate` feature: routes matrix products to Apple's
 # Accelerate framework (macOS only, nothing to install).
 blas-src = { version = "0.14", features = ["accelerate"], optional = true }
+# The binary encoding of saved models and checkpoints (see src/format.rs).
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 
 [features]
 # Fast matrix products on macOS via Apple Accelerate:
@@ -29,6 +30,9 @@ accelerate = ["ndarray/blas", "dep:blas-src"]
 f64 = []
 
 [dev-dependencies]
+# Human-readable reports and corpus files of the examples (JSON lines);
+# models themselves are saved in nn's binary format (src/format.rs).
+serde_json = { version = "1", features = ["float_roundtrip"] }
 mnist_read = "1"
 # Progress bar of the pretrain example.
 indicatif = "0.18"

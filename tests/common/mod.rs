@@ -72,8 +72,19 @@ pub fn numeric_grad(
     grad
 }
 
+/// Saves `value` with [`nn::format::save`] and loads it back.
+pub fn round_trip<T>(value: &T, name: &str) -> T
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
+    let path = temp_path(name);
+    nn::format::save(value, &path).expect("save");
+    let loaded = nn::format::load(&path).expect("load");
+    std::fs::remove_file(&path).ok();
+    loaded
+}
+
 /// A temp-file path unique to this test process and `name`.
 pub fn temp_path(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir()
-        .join(format!("nn-test-{}-{name}.json", std::process::id()))
+    std::env::temp_dir().join(format!("nn-test-{}-{name}", std::process::id()))
 }

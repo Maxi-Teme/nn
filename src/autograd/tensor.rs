@@ -422,9 +422,8 @@ impl fmt::Debug for Tensor {
     }
 }
 
-/// A tensor is saved as its value only. The format (`{"v": 1, "dim":
-/// [...], "data": [...]}`) is the same for any number of axes, so files
-/// written when tensors were always matrices still load.
+/// A tensor is saved as its value only: its shape, then its entries in
+/// row-major order (see [`crate::format`]).
 impl Serialize for Tensor {
     fn serialize<S: Serializer>(
         &self,

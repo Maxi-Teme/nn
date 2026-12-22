@@ -230,7 +230,7 @@ fn run(
     let mut weights_only = model.clone();
     weights_only.set_optimizer(Optimizer::sgd(0.0));
     let model_path = PathBuf::from(format!(
-        "data/models/mnist-{}-seed{}.json",
+        "data/models/mnist-{}-seed{}.nn",
         spec.file_name(),
         settings.seed
     ));

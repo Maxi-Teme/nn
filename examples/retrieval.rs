@@ -18,13 +18,13 @@
 //! - training: --steps [1500] --batch [32] --lr [0.001]
 //!   --temperature [0.05] --eval-every [250] --vocab [4000]
 //! - passages: --passage-chars [450] (about 120 tokens, to fit --max-len)
-//! - files: --save [data/models/retrieval.json]; --load PATH skips
+//! - files: --save [data/models/retrieval.nn]; --load PATH skips
 //!   training and uses a saved model and index
 //! - questions: --question "first?|second?" (default: a few about the
 //!   maths books), --top [3], --interactive [false] to type questions
 //!
 //! Ask your own questions about a trained model:
-//! `--load data/models/retrieval.json --interactive true`.
+//! `--load data/models/retrieval.nn --interactive true`.
 
 mod common;
 
@@ -68,7 +68,7 @@ fn main() -> Result<(), NNError> {
     let vocab_size = args.get("vocab", 4000);
     let passage_chars = args.get("passage-chars", 450);
     let save_path: String =
-        args.get("save", "data/models/retrieval.json".to_owned());
+        args.get("save", "data/models/retrieval.nn".to_owned());
     let load_path = args.get_opt("load");
     let questions: String = args.get("question", QUESTIONS.to_owned());
     let top = args.get("top", 3);

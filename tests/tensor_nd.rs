@@ -7,7 +7,7 @@
 mod common;
 
 use common::{TINY, assert_close};
-use ndarray::{ArrayD, IxDyn, array};
+use ndarray::{ArrayD, IxDyn};
 use ndarray_rand::RandomExt;
 use ndarray_rand::rand_distr::Uniform;
 use nn::Float;
@@ -325,21 +325,9 @@ fn four_d_attention_matches_the_fused_version() {
 #[test]
 fn nd_tensors_save_and_load() {
     let x = Tensor::param(random_nd(&[2, 3, 4]));
-    let json = serde_json::to_string(&x).unwrap();
-    let loaded: Tensor = serde_json::from_str(&json).unwrap();
+    let loaded: Tensor = common::round_trip(&x, "nd_tensor");
     assert_eq!(*loaded.value(), *x.value());
     assert!(loaded.requires_grad());
-}
-
-/// Files written when every tensor was an `Array2` (checkpoints of
-/// earlier runs) still load.
-#[test]
-fn matrix_files_from_before_still_load() {
-    let old = array![[1.0 as Float, 2.0], [3.0, 4.0]];
-    let json = serde_json::to_string(&old).unwrap();
-    let loaded: Tensor = serde_json::from_str(&json).unwrap();
-    assert_eq!(loaded.shape2(), (2, 2));
-    assert_eq!(loaded.value().matrix(), old);
 }
 
 #[test]

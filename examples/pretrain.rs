@@ -26,7 +26,7 @@
 //!
 //! Everything goes to `data/runs/<preset>/`:
 //!
-//! - `checkpoint.json`: model, optimizer state and progress, written every
+//! - `checkpoint.nn`: model, optimizer state and progress, written every
 //!   `--checkpoint-minutes` and at the end. Starting the same command
 //!   again resumes from it (its settings win over the options).
 //! - `log.csv`: step, tokens seen, mean training loss since the last
@@ -47,7 +47,7 @@
 mod common;
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufReader, BufWriter, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -145,12 +145,13 @@ fn main() -> Result<(), NNError> {
     );
     std::fs::create_dir_all(&out)?;
     let meta: Meta =
-        serde_json::from_reader(File::open(data.join("meta.json"))?)?;
-    let bpe = Bpe::load(data.join("tokenizer.json"))?;
+        serde_json::from_reader(File::open(data.join("meta.json"))?)
+            .map_err(std::io::Error::from)?;
+    let bpe = Bpe::load(data.join("tokenizer.nn"))?;
     let train = TokenFile::open(data.join("train.bin"))?;
     let val = TokenFile::open(data.join("val.bin"))?;
     let (train, val) = (train.tokens(), val.tokens());
-    let checkpoint_path = out.join("checkpoint.json");
+    let checkpoint_path = out.join("checkpoint.nn");
 
     let Checkpoint {
         run,
@@ -159,9 +160,7 @@ fn main() -> Result<(), NNError> {
         step: first_step,
         seconds: seconds_before,
     } = if checkpoint_path.exists() {
-        let checkpoint: Checkpoint = serde_json::from_reader(BufReader::new(
-            File::open(&checkpoint_path)?,
-        ))?;
+        let checkpoint: Checkpoint = nn::format::load(&checkpoint_path)?;
         println!(
             "resuming {} at step {} of {} (its settings win over options)",
             checkpoint_path.display(),
@@ -392,7 +391,8 @@ fn main() -> Result<(), NNError> {
     serde_json::to_writer_pretty(
         File::create(out.join("summary.json"))?,
         &summary,
-    )?;
+    )
+    .map_err(std::io::Error::from)?;
     println!(
         "final validation loss {:.3} after {} of training; wrote {}",
         summary.final_val_loss,
@@ -418,19 +418,13 @@ struct CheckpointRef<'a> {
     seconds: f64,
 }
 
-/// Writes to a temporary file first, so stopping the program mid-write
-/// never leaves a broken checkpoint.
+/// [`nn::format::save`] writes to a temporary file first, so stopping the
+/// program mid-write never leaves a broken checkpoint.
 fn save_checkpoint(
     path: &Path,
     checkpoint: &CheckpointRef,
 ) -> Result<(), NNError> {
-    let tmp = path.with_extension("json.tmp");
-    let mut writer = BufWriter::new(File::create(&tmp)?);
-    serde_json::to_writer(&mut writer, checkpoint)?;
-    writer.flush()?;
-    drop(writer);
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    nn::format::save(checkpoint, path)
 }
 
 /// Token ids to text, with the end-of-text token shown as a marker.

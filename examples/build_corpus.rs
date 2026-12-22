@@ -603,7 +603,9 @@ fn read_jsonl(path: &Path, sink: &mut Sink) -> Result<(), NNError> {
     for line in BufReader::new(File::open(path)?).lines() {
         let line = line?;
         if !line.trim().is_empty() {
-            sink.add(serde_json::from_str(&line)?)?;
+            sink.add(
+                serde_json::from_str(&line).map_err(std::io::Error::from)?,
+            )?;
         }
     }
     println!("{}: read", path.display());
@@ -762,10 +764,8 @@ fn main() -> Result<(), NNError> {
     );
     let stats: HashMap<&str, &SourceStats> =
         sink.stats.iter().map(|(n, s)| (n.as_str(), s)).collect();
-    serde_json::to_writer_pretty(
-        File::create(out.join("stats.json"))?,
-        &stats,
-    )?;
+    serde_json::to_writer_pretty(File::create(out.join("stats.json"))?, &stats)
+        .map_err(std::io::Error::from)?;
     println!(
         "\nwrote {} and val.txt in {:.0} s; next: cargo run --release --example tokenize_corpus",
         out.join("train.txt").display(),

@@ -13,7 +13,7 @@
 //! - model: --dim [64] --layers [2] --heads [4] --context [64]
 //! - tokens: --tokenizer [char] (`char` or `bpe`), --vocab [2000] (bpe only)
 //! - training: --steps [2000] --batch [16] --lr [0.003] --eval-every [250]
-//! - files: --save [data/models/char_transformer.json] checkpoint, written
+//! - files: --save [data/models/char_transformer.nn] checkpoint, written
 //!   at every evaluation; --load PATH continues from a checkpoint (its model
 //!   size and tokenizer win over the options above)
 //! - writing: --prompt ["The "] --temperature [0.8] --generate [300]
@@ -24,8 +24,6 @@
 mod common;
 
 use nn::Float;
-use std::fs::File;
-use std::io::{BufReader, BufWriter};
 use std::time::Instant;
 
 use nn::autograd::no_grad;
@@ -86,8 +84,7 @@ fn save(path: &str, checkpoint: &CheckpointRef) -> Result<(), NNError> {
     if let Some(dir) = std::path::Path::new(path).parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let writer = BufWriter::new(File::create(path)?);
-    Ok(serde_json::to_writer(writer, checkpoint)?)
+    nn::format::save(checkpoint, path)
 }
 
 fn main() -> Result<(), NNError> {
@@ -103,7 +100,7 @@ fn main() -> Result<(), NNError> {
     let peak_lr = args.get("lr", 3e-3);
     let eval_every = args.get("eval-every", 250).max(1);
     let save_path: String =
-        args.get("save", "data/models/char_transformer.json".to_owned());
+        args.get("save", "data/models/char_transformer.nn".to_owned());
     let load_path = args.get_opt("load");
     let prompt: String = args.get("prompt", "The ".to_owned());
     let temperature = args.get("temperature", 0.8);
@@ -115,8 +112,7 @@ fn main() -> Result<(), NNError> {
 
     let (tokenizer, model, steps_done) = match &load_path {
         Some(load_path) => {
-            let reader = BufReader::new(File::open(load_path)?);
-            let checkpoint: Checkpoint = serde_json::from_reader(reader)?;
+            let checkpoint: Checkpoint = nn::format::load(load_path)?;
             println!(
                 "loaded {load_path} ({} steps trained)",
                 checkpoint.steps_done

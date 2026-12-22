@@ -23,8 +23,6 @@
 //! once.
 
 use crate::Float;
-use std::fs::File;
-use std::io::{BufReader, BufWriter};
 use std::path::Path;
 
 use ndarray::Array1;
@@ -165,14 +163,14 @@ impl TransformerLm {
         tokens
     }
 
+    /// Writes the model in nn's binary format ([`crate::format`]).
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), NNError> {
-        let writer = BufWriter::new(File::create(path)?);
-        Ok(serde_json::to_writer(writer, self)?)
+        crate::format::save(self, path)
     }
 
+    /// Reads a file written by `save`.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, NNError> {
-        let reader = BufReader::new(File::open(path)?);
-        Ok(serde_json::from_reader(reader)?)
+        crate::format::load(path)
     }
 }
 

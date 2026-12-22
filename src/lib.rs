@@ -9,6 +9,7 @@ pub mod autograd;
 pub mod conversions;
 pub mod data;
 mod error;
+pub mod format;
 pub mod functions;
 pub mod helpers;
 pub mod language_model;

@@ -73,8 +73,22 @@ fn bpe_save_load_encodes_identically() {
 
 #[test]
 fn bpe_rejects_merges_with_unknown_tokens() {
-    let result: Result<Bpe, _> =
-        serde_json::from_str(r#"{"merges":[[1,300]]}"#);
+    /// The fields a `Bpe` is saved as.
+    #[derive(serde::Serialize)]
+    struct Saved {
+        merges: Vec<(usize, usize)>,
+    }
+    let path = temp_path("bpe_unknown_token");
+    // Token 300 does not exist yet when the first merge is made.
+    nn::format::save(
+        &Saved {
+            merges: vec![(1, 300)],
+        },
+        &path,
+    )
+    .unwrap();
+    let result = Bpe::load(&path);
+    std::fs::remove_file(&path).ok();
     assert!(result.is_err());
 }
 

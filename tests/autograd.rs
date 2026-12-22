@@ -260,8 +260,7 @@ fn deep_chain_does_not_overflow_the_stack() {
 #[test]
 fn serialized_tensor_loads_as_parameter() {
     let p = Tensor::new(array![[1.5, -2.0]]);
-    let json = serde_json::to_string(&p).unwrap();
-    let loaded: Tensor = serde_json::from_str(&json).unwrap();
+    let loaded: Tensor = common::round_trip(&p, "tensor_parameter");
     assert!(loaded.requires_grad());
     assert_eq!(*loaded.value(), *p.value());
 }

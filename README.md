@@ -59,7 +59,11 @@ cargo run --release --features accelerate --example benchmark   # macOS
   with recurring span selection (mask a phrase, find it in the
   neighbouring passage); `Retriever` and `Reader` chain into extractive
   question answering
-- Save and load models as JSON
+- Save and load models, tokenizers and checkpoints in a compact binary
+  format (`nn::format`: a short header, then the values encoded with
+  [postcard](https://docs.rs/postcard), about 4 bytes per parameter).
+  Files saved as JSON by older versions convert with
+  `cargo run --release --example convert_json -- <kind> <file.json>`
 - Helpers: one-hot encoding, spiral test data
 
 ## Example
@@ -87,8 +91,8 @@ fn main() -> Result<(), nn::NNError> {
     }
     println!("accuracy: {}", model.accuracy(&x, &y)?);
 
-    model.save("model.json")?;
-    let _loaded = Sequential::load("model.json")?;
+    model.save("model.nn")?;
+    let _loaded = Sequential::load("model.nn")?;
     Ok(())
 }
 ```
@@ -253,10 +257,10 @@ cargo run --release --example tokenize_corpus
 Learns a 4096-token BPE vocabulary from a 20 MB sample of `train.txt` (a
 minute or two), then encodes both files on all cores and appends an
 end-of-text token after every document. It writes
-`data/corpus/electronics/tokens/`: `tokenizer.json`, `train.bin` and
+`data/corpus/electronics/tokens/`: `tokenizer.nn`, `train.bin` and
 `val.bin` (2 bytes per token, about 0.7 GB for 350 M tokens) and
 `meta.json` with the token counts. Expect about 3.6 to 4 bytes of text per
-token. The vocabulary is reused if `tokenizer.json` exists, so delete it
+token. The vocabulary is reused if `tokenizer.nn` exists, so delete it
 after changing `--vocab`.
 
 ### 4. Scaling runs
@@ -282,7 +286,7 @@ times are extrapolated from a cloud machine with the speed ratio of
 
 The runs write to `data/runs/<preset>/`:
 
-- `checkpoint.json` every 15 minutes (`--checkpoint-minutes`) and at the
+- `checkpoint.nn` every 15 minutes (`--checkpoint-minutes`) and at the
   end: model, Adam state and progress. Stop with Ctrl-C at any time and
   start the same command again to continue. Delete the folder to start
   over.
