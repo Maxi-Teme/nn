@@ -34,6 +34,13 @@ cargo run --release --features accelerate --example benchmark   # macOS
   (inverted dropout), all forward-only: autograd derives their gradients.
   `Tensor::conv2d` and `Tensor::max_pool2d` work on `(batch, channels,
   height, width)` images; convolution runs as one matrix product (im2col)
+- Sequence layers: `Conv1d`, `MaxPool1d` and the recurrent `Gru` and
+  `Lstm` (`nn::recurrent`). They read each row as a sequence of steps
+  with the features of each step side by side, work for any length, and
+  stack (`Conv1d` into `Gru`, `Gru` into `Gru`). The recurrent layers are
+  plain tensor operations per step, so autograd does backpropagation
+  through time. `Tensor::conv1d` and `Tensor::max_pool1d` work on
+  `(batch, channels, length)`
 - Seedable randomness (`random::set_seed`): the same seed gives the same
   initial weights, batch order and dropout masks
 - Losses: categorical cross-entropy, and softmax combined with
@@ -121,7 +128,7 @@ cargo run --release --example benchmark    # ms per training step
 cargo run --release --example build_corpus     # see "Pretraining on physics and electronics"
 cargo run --release --example tokenize_corpus  # see "Pretraining on physics and electronics"
 cargo run --release --example pretrain     # see "Pretraining on physics and electronics"
-cargo run --release --example time_series  # forecast a series of numbers
+cargo run --release --example time_series  # forecasting: MLP vs CNN vs GRU vs LSTM, see below
 cargo run --release --example nnfs         # spiral data with Sequential
 cargo run --release --example nnfs_manual  # same network, gradients by hand
 cargo run --release --example mnist        # MNIST benchmark, see below
@@ -152,6 +159,26 @@ Models: `mlp` (784-800-10), `cnn-small` (two 5x5 conv + pool blocks with
 `mlp:1024x1024` or `cnn:16,32`. Each runs with seeds 1, 2 and 3 by default
 (`--seeds`); `--epochs`, `--lr`, `--batch` and `--dropout` change the
 training, and `--train-limit 5000` makes a quick test run.
+
+### Time series benchmark: MLP vs CNN vs GRU vs LSTM
+
+The `time_series` example forecasts the Mackey-Glass series 12 steps
+ahead from the last 24 values (generated, nothing to download). It
+trains every model in `--models` once per seed (1, 2 and 3 by default)
+with early stopping on a validation part, and prints one table: test
+error against the "nothing changes" baseline and the noise limit,
+parameters, training time, epochs, saved file size and prediction time.
+
+```sh
+cargo run --release --features accelerate --example time_series
+cargo run --release --example time_series -- --models gru:64,lstm:64 --seeds 1
+```
+
+Models: `linear`, `mlp:64x64`, `cnn:16x32:32` (two blocks of 1-D
+convolution, kernel 5, with 16 and 32 channels, ReLU and pooling by 2,
+then a dense layer of 32), `gru:32` and `lstm:32` (state size 32;
+`gru:32x32` stacks two). `--lr`, `--max-epochs` and `--patience` change
+the training.
 
 The corpus examples take a text file or a folder of `.txt` files. Without
 one, they download seven public-domain maths books from Project Gutenberg

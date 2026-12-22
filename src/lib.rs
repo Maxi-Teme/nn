@@ -20,6 +20,7 @@ pub mod modules;
 pub mod optimizer;
 pub mod random;
 pub mod reader;
+pub mod recurrent;
 pub mod retrieval;
 pub mod schedule;
 pub mod text;
@@ -37,7 +38,10 @@ pub type Float = f32;
 pub type Float = f64;
 
 pub use error::NNError;
-pub use layer::{Conv2d, Dense, Dropout, Layer, MaxPool2d, ReLU, Softmax};
+pub use layer::{
+    Conv1d, Conv2d, Dense, Dropout, Layer, MaxPool1d, MaxPool2d, ReLU, Softmax,
+};
 pub use loss::Loss;
 pub use model::Sequential;
 pub use optimizer::Optimizer;
+pub use recurrent::{Gru, Lstm};

@@ -1,8 +1,10 @@
-//! Convolution and max pooling on images, as single graph nodes with
-//! hand-written backward rules (like the fused layers in `fused.rs`).
+//! Convolution and max pooling on images and sequences, as single graph
+//! nodes with hand-written backward rules (like the fused layers in
+//! `fused.rs`).
 //!
 //! Images are 4-D tensors in the layout `(batch, channels, height, width)`
-//! ("NCHW", as in PyTorch).
+//! ("NCHW", as in PyTorch). Sequences are 3-D, `(batch, channels,
+//! length)`, and run through the same code as images of height 1.
 //!
 //! # Convolution as one matrix product ("im2col")
 //!
@@ -34,12 +36,12 @@ use super::ops::{InputGrad, Op};
 use crate::Float;
 
 /// Geometry of a convolution or pooling window, shared by forward and
-/// backward.
+/// backward. Pairs are `(vertical, horizontal)`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Window {
     pub kernel: (usize, usize),
-    pub stride: usize,
-    pub padding: usize,
+    pub stride: (usize, usize),
+    pub padding: (usize, usize),
     /// `(channels, height, width)` of one input image.
     pub input: (usize, usize, usize),
     /// `(height, width)` of one output map.
@@ -50,20 +52,21 @@ impl Window {
     fn new(
         input: (usize, usize, usize),
         kernel: (usize, usize),
-        stride: usize,
-        padding: usize,
+        stride: (usize, usize),
+        padding: (usize, usize),
     ) -> Self {
-        assert!(stride > 0, "stride must be at least 1");
+        assert!(stride.0 > 0 && stride.1 > 0, "stride must be at least 1");
         let (_, h, w) = input;
         let (kh, kw) = kernel;
+        let (ph, pw) = padding;
         assert!(
-            h + 2 * padding >= kh && w + 2 * padding >= kw,
+            h + 2 * ph >= kh && w + 2 * pw >= kw,
             "kernel {kernel:?} is larger than the padded input {h}x{w} \
-             (padding {padding})"
+             (padding {padding:?})"
         );
         let output = (
-            (h + 2 * padding - kh) / stride + 1,
-            (w + 2 * padding - kw) / stride + 1,
+            (h + 2 * ph - kh) / stride.0 + 1,
+            (w + 2 * pw - kw) / stride.1 + 1,
         );
         Self {
             kernel,
@@ -74,19 +77,47 @@ impl Window {
         }
     }
 
-    /// The output coordinates `o` whose input coordinate `o * stride + k -
-    /// padding` (at kernel offset `k`) lies inside `0..len` rather than in
-    /// the zero padding, for an output axis of `out_len`.
-    fn valid(&self, k: usize, len: usize, out_len: usize) -> Range<usize> {
-        let (s, p) = (self.stride, self.padding);
-        let lo = if p > k { (p - k).div_ceil(s) } else { 0 };
-        let hi = if len + p > k {
-            ((len - 1 + p - k) / s + 1).min(out_len)
-        } else {
-            0
-        };
-        lo..hi.max(lo)
+    /// The output rows whose input row lies inside the image (not in the
+    /// zero padding) at kernel row `k`.
+    fn valid_rows(&self, k: usize) -> Range<usize> {
+        valid(
+            k,
+            self.input.1,
+            self.output.0,
+            self.stride.0,
+            self.padding.0,
+        )
     }
+
+    /// The same for output columns at kernel column `k`.
+    fn valid_columns(&self, k: usize) -> Range<usize> {
+        valid(
+            k,
+            self.input.2,
+            self.output.1,
+            self.stride.1,
+            self.padding.1,
+        )
+    }
+}
+
+/// The output coordinates `o` whose input coordinate `o * s + k - p` (at
+/// kernel offset `k`, stride `s`, padding `p`) lies inside `0..len` rather
+/// than in the zero padding, for an output axis of `out_len`.
+fn valid(
+    k: usize,
+    len: usize,
+    out_len: usize,
+    s: usize,
+    p: usize,
+) -> Range<usize> {
+    let lo = if p > k { (p - k).div_ceil(s) } else { 0 };
+    let hi = if len + p > k {
+        ((len - 1 + p - k) / s + 1).min(out_len)
+    } else {
+        0
+    };
+    lo..hi.max(lo)
 }
 
 /// `(batch, channels, height, width)` of a 4-D value.
@@ -111,7 +142,7 @@ fn im2col(x: &[Float], n: usize, win: &Window) -> Array2<Float> {
     let (c, h, w) = win.input;
     let (kh, kw) = win.kernel;
     let (oh, ow) = win.output;
-    let (stride, padding) = (win.stride, win.padding);
+    let ((sy, sx), (py, px)) = (win.stride, win.padding);
     let positions = oh * ow;
     let mut cols = Array2::zeros((c * kh * kw, n * positions));
 
@@ -123,22 +154,22 @@ fn im2col(x: &[Float], n: usize, win: &Window) -> Array2<Float> {
         .for_each(|(row_index, row)| {
             let ci = row_index / (kh * kw);
             let (ky, kx) = ((row_index / kw) % kh, row_index % kw);
-            let rows = win.valid(ky, h, oh);
-            let columns = win.valid(kx, w, ow);
+            let rows = win.valid_rows(ky);
+            let columns = win.valid_columns(kx);
             for b in 0..n {
                 let image = &x[(b * c + ci) * h * w..][..h * w];
                 for oy in rows.clone() {
-                    let iy = oy * stride + ky - padding;
+                    let iy = oy * sy + ky - py;
                     let source = &image[iy * w..][..w];
                     let out = &mut row[b * positions + oy * ow..][..ow];
-                    if stride == 1 {
-                        let shift = kx + columns.start - padding;
+                    if sx == 1 {
+                        let shift = kx + columns.start - px;
                         out[columns.clone()].copy_from_slice(
                             &source[shift..shift + columns.len()],
                         );
                     } else {
                         for ox in columns.clone() {
-                            out[ox] = source[ox * stride + kx - padding];
+                            out[ox] = source[ox * sx + kx - px];
                         }
                     }
                 }
@@ -153,7 +184,7 @@ fn col2im(cols: &Array2<Float>, n: usize, win: &Window) -> ArrayD<Float> {
     let (c, h, w) = win.input;
     let (kh, kw) = win.kernel;
     let (oh, ow) = win.output;
-    let (stride, padding) = (win.stride, win.padding);
+    let ((sy, sx), (py, px)) = (win.stride, win.padding);
     let positions = oh * ow;
     let cols = cols.as_standard_layout();
     let cols = cols.as_slice().expect("standard layout");
@@ -172,13 +203,13 @@ fn col2im(cols: &Array2<Float>, n: usize, win: &Window) -> ArrayD<Float> {
                     let row_index = (ci * kh + ky) * kw + kx;
                     let row = &cols[row_index * n * positions..]
                         [b * positions..][..positions];
-                    let columns = win.valid(kx, w, ow);
-                    for oy in win.valid(ky, h, oh) {
-                        let iy = oy * stride + ky - padding;
+                    let columns = win.valid_columns(kx);
+                    for oy in win.valid_rows(ky) {
+                        let iy = oy * sy + ky - py;
                         let target = &mut plane[iy * w..][..w];
                         let source = &row[oy * ow..][..ow];
                         for ox in columns.clone() {
-                            target[ox * stride + kx - padding] += source[ox];
+                            target[ox * sx + kx - px] += source[ox];
                         }
                     }
                 }
@@ -211,14 +242,65 @@ impl Tensor {
         stride: usize,
         padding: usize,
     ) -> Tensor {
+        self.convolve(weights, bias, (stride, stride), (padding, padding))
+    }
+
+    /// 1-D convolution along a sequence: the kernel slides over time
+    /// instead of over an image.
+    ///
+    /// - `self`: `(batch, in_channels, length)`
+    /// - `weights`: `(out_channels, in_channels, kernel)`
+    /// - `bias`: `(out_channels)`
+    /// - result: `(batch, out_channels, out_length)` with
+    ///   `out_length = (length + 2 * padding - kernel) / stride + 1`.
+    ///
+    /// It is a 2-D convolution on images of height 1 with kernels of
+    /// height 1, and runs as one: the reshapes around it cost a copy each
+    /// and pass the gradient straight through.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shapes do not fit together.
+    pub fn conv1d(
+        &self,
+        weights: &Tensor,
+        bias: &Tensor,
+        stride: usize,
+        padding: usize,
+    ) -> Tensor {
+        let (n, c, len) = dims3("conv1d", &self.shape());
+        let (c_out, c_in, k) = dims3("conv1d weights", &weights.shape());
+        let y = self.reshape(&[n, c, 1, len]).convolve(
+            &weights.reshape(&[c_out, c_in, 1, k]),
+            bias,
+            (1, stride),
+            (0, padding),
+        );
+        let out_len = y.shape()[3];
+        y.reshape(&[n, c_out, out_len])
+    }
+
+    /// The convolution behind [`Self::conv2d`] and [`Self::conv1d`], with
+    /// `(vertical, horizontal)` stride and padding.
+    fn convolve(
+        &self,
+        weights: &Tensor,
+        bias: &Tensor,
+        stride: (usize, usize),
+        padding: (usize, usize),
+    ) -> Tensor {
         let (xv, wv, bv) = (self.value(), weights.value(), bias.value());
         let (n, c, h, w) = dims4("conv2d", xv.shape());
         let (c_out, c_in, kh, kw) = dims4("conv2d weights", wv.shape());
         assert_eq!(
             c, c_in,
-            "conv2d: input has {c} channels, weights expect {c_in}"
+            "convolution: input has {c} channels, weights expect {c_in}"
         );
-        assert_eq!(bv.shape(), [c_out], "conv2d: bias must be (out_channels)");
+        assert_eq!(
+            bv.shape(),
+            [c_out],
+            "convolution: bias must be (out_channels)"
+        );
         let win = Window::new((c, h, w), (kh, kw), stride, padding);
         let (oh, ow) = win.output;
 
@@ -273,9 +355,31 @@ impl Tensor {
     ///
     /// Panics if `self` does not have 4 axes or is smaller than the window.
     pub fn max_pool2d(&self, size: usize) -> Tensor {
+        self.max_pool((size, size))
+    }
+
+    /// Max pooling along a sequence: every `size` consecutive steps (not
+    /// overlapping) become their largest entry, per channel. A leftover
+    /// at the end is dropped.
+    ///
+    /// `self` and the result are `(batch, channels, length)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self` does not have 3 axes or is shorter than `size`.
+    pub fn max_pool1d(&self, size: usize) -> Tensor {
+        let (n, c, len) = dims3("max_pool1d", &self.shape());
+        let y = self.reshape(&[n, c, 1, len]).max_pool((1, size));
+        let out_len = y.shape()[3];
+        y.reshape(&[n, c, out_len])
+    }
+
+    /// Max pooling with a `(height, width)` window that moves by its own
+    /// size.
+    fn max_pool(&self, (sh, sw): (usize, usize)) -> Tensor {
         let xv = self.value();
         let (n, c, h, w) = dims4("max_pool2d", xv.shape());
-        let win = Window::new((c, h, w), (size, size), size, 0);
+        let win = Window::new((c, h, w), (sh, sw), (sh, sw), (0, 0));
         let (oh, ow) = win.output;
         let x = view4(&xv);
 
@@ -294,9 +398,9 @@ impl Tensor {
                 for oy in 0..oh {
                     for ox in 0..ow {
                         let (mut best, mut best_at) = (Float::NEG_INFINITY, 0);
-                        for ky in 0..size {
-                            for kx in 0..size {
-                                let (iy, ix) = (oy * size + ky, ox * size + kx);
+                        for ky in 0..sh {
+                            for kx in 0..sw {
+                                let (iy, ix) = (oy * sh + ky, ox * sw + kx);
                                 let v = image[(iy, ix)];
                                 if v > best {
                                     (best, best_at) = (v, iy * w + ix);
@@ -320,6 +424,17 @@ impl Tensor {
                 argmax,
             },
         )
+    }
+}
+
+/// `(batch, channels, length)` of a 3-D shape.
+fn dims3(op: &str, shape: &[usize]) -> (usize, usize, usize) {
+    match *shape {
+        [n, c, len] => (n, c, len),
+        _ => panic!(
+            "{op} needs a (batch, channels, length) tensor, got shape \
+             {shape:?}"
+        ),
     }
 }
 

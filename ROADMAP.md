@@ -64,6 +64,13 @@ and `MaxPool2d` layers for `Sequential`, and a seeded MNIST benchmark
 (`examples/mnist.rs`) that compares MLPs and CNNs on accuracy, training
 time, time to a target accuracy, and model size.
 
+Then sequence layers: `Tensor::conv1d` and `Tensor::max_pool1d` (the 2-D
+code on images of height 1), the `Conv1d` and `MaxPool1d` layers, and the
+recurrent `Gru` and `Lstm` (`src/recurrent.rs`), built from tensor
+operations step by step so that autograd does backpropagation through
+time. `examples/time_series.rs` compares them with an MLP on a
+forecasting task.
+
 ### 2. Optimizers and training loop ✅
 
 Adam and AdamW, SGD with momentum (`src/optimizer.rs`), mini-batch
