@@ -46,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Instant;
 
-use nn::NNError;
+use nn::Error;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::record::{Field, Row};
 use parquet::schema::types::Type;
@@ -201,7 +201,7 @@ impl Sink {
             })
     }
 
-    fn add(&mut self, doc: Doc) -> Result<(), NNError> {
+    fn add(&mut self, doc: Doc) -> Result<(), Error> {
         let full = self.full(&doc.source);
         let stats = self.stats(&doc.source);
         stats.documents_seen += 1;
@@ -459,7 +459,7 @@ fn field_int(field: &Field) -> i64 {
 }
 
 /// Every `.parquet` file under `dir`, sorted, with its row groups.
-fn row_groups(dir: &Path) -> Result<Vec<(PathBuf, usize)>, NNError> {
+fn row_groups(dir: &Path) -> Result<Vec<(PathBuf, usize)>, Error> {
     let mut files = Vec::new();
     collect_parquet(dir, &mut files)?;
     files.sort();
@@ -473,10 +473,7 @@ fn row_groups(dir: &Path) -> Result<Vec<(PathBuf, usize)>, NNError> {
     Ok(groups)
 }
 
-fn collect_parquet(
-    dir: &Path,
-    files: &mut Vec<PathBuf>,
-) -> Result<(), NNError> {
+fn collect_parquet(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), Error> {
     if !dir.exists() {
         return Ok(());
     }
@@ -491,12 +488,12 @@ fn collect_parquet(
     Ok(())
 }
 
-fn open_parquet(path: &Path) -> Result<SerializedFileReader<File>, NNError> {
+fn open_parquet(path: &Path) -> Result<SerializedFileReader<File>, Error> {
     SerializedFileReader::new(File::open(path)?)
         .map_err(|e| parquet_error(path, e))
 }
 
-fn parquet_error(path: &Path, error: impl std::fmt::Display) -> NNError {
+fn parquet_error(path: &Path, error: impl std::fmt::Display) -> Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidData,
         format!("{}: {error}", path.display()),
@@ -511,7 +508,7 @@ fn scan_group(
     group: usize,
     columns: &[&str],
     convert: &(dyn Fn(&Columns) -> Option<Doc> + Sync),
-) -> Result<Vec<Doc>, NNError> {
+) -> Result<Vec<Doc>, Error> {
     let reader = open_parquet(path)?;
     let schema = reader.metadata().file_metadata().schema();
     let fields = schema
@@ -550,7 +547,7 @@ fn scan(
     sources: &[&str],
     sink: &mut Sink,
     convert: &(dyn Fn(&Columns) -> Option<Doc> + Sync),
-) -> Result<(), NNError> {
+) -> Result<(), Error> {
     let groups = row_groups(dir)?;
     if groups.is_empty() {
         println!(
@@ -562,7 +559,7 @@ fn scan(
     let start = Instant::now();
     let batch = rayon::current_num_threads() * 2;
     for (i, chunk) in groups.chunks(batch).enumerate() {
-        let results: Vec<Result<Vec<Doc>, NNError>> = chunk
+        let results: Vec<Result<Vec<Doc>, Error>> = chunk
             .par_iter()
             .map(|(path, group)| scan_group(path, *group, columns, convert))
             .collect();
@@ -595,7 +592,7 @@ fn scan(
     Ok(())
 }
 
-fn read_jsonl(path: &Path, sink: &mut Sink) -> Result<(), NNError> {
+fn read_jsonl(path: &Path, sink: &mut Sink) -> Result<(), Error> {
     if !path.exists() {
         println!("{}: not there, skipped", path.display());
         return Ok(());
@@ -612,7 +609,7 @@ fn read_jsonl(path: &Path, sink: &mut Sink) -> Result<(), NNError> {
     Ok(())
 }
 
-fn main() -> Result<(), NNError> {
+fn main() -> Result<(), Error> {
     let mut args = common::Args::parse();
     let download =
         PathBuf::from(args.get("download", "data/corpus/download".to_owned()));

@@ -49,9 +49,9 @@ impl LayerNorm {
     /// The same as [`forward`](Self::forward) from basic operations: eight
     /// graph nodes instead of one. The readable reference for the tests.
     pub fn forward_unfused(&self, x: &Tensor) -> Tensor {
-        let mean = x.mean_rows(); // n x 1
+        let mean = x.mean_axis(1); // n x 1
         let centered = x.sub(&mean); // broadcast over columns
-        let variance = centered.powf(2.0).mean_rows(); // n x 1
+        let variance = centered.powf(2.0).mean_axis(1); // n x 1
         let inv_std = variance.add_scalar(self.eps).powf(-0.5);
         centered.mul(&inv_std).mul(&self.gamma).add(&self.beta)
     }

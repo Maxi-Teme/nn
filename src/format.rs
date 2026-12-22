@@ -31,7 +31,7 @@ use std::path::Path;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::{Float, NNError};
+use crate::{Error, Float};
 
 const MAGIC: &[u8; 8] = b"nn-model";
 const VERSION: u8 = 1;
@@ -44,7 +44,7 @@ const HEADER_LEN: usize = MAGIC.len() + 2;
 pub fn save<T: Serialize + ?Sized>(
     value: &T,
     path: impl AsRef<Path>,
-) -> Result<(), NNError> {
+) -> Result<(), Error> {
     let path = path.as_ref();
     let mut tmp_name = path.as_os_str().to_owned();
     tmp_name.push(".tmp");
@@ -53,7 +53,7 @@ pub fn save<T: Serialize + ?Sized>(
     let mut writer = BufWriter::new(File::create(tmp)?);
     writer.write_all(MAGIC)?;
     writer.write_all(&[VERSION, size_of::<Float>() as u8])?;
-    postcard::to_io(value, &mut writer).map_err(|e| NNError::Format {
+    postcard::to_io(value, &mut writer).map_err(|e| Error::Format {
         path: path.display().to_string(),
         message: e.to_string(),
     })?;
@@ -64,10 +64,10 @@ pub fn save<T: Serialize + ?Sized>(
 }
 
 /// Reads a value written by [`save`].
-pub fn load<T: DeserializeOwned>(path: impl AsRef<Path>) -> Result<T, NNError> {
+pub fn load<T: DeserializeOwned>(path: impl AsRef<Path>) -> Result<T, Error> {
     let path = path.as_ref();
     let bytes = std::fs::read(path)?;
-    let error = |message: String| NNError::Format {
+    let error = |message: String| Error::Format {
         path: path.display().to_string(),
         message,
     };

@@ -4,14 +4,14 @@
 mod common;
 
 use common::temp_path;
-use nn::{Layer, NNError, Sequential};
+use nn::{Dense, Error, ReLU, Sequential};
 
 fn mlp() -> Sequential {
     let mut model = Sequential::new();
     model
-        .add_layer(Layer::new_dense(784, 100))
-        .add_layer(Layer::new_relu())
-        .add_layer(Layer::new_dense(100, 10));
+        .add(Dense::new(784, 100))
+        .add(ReLU)
+        .add(Dense::new(100, 10));
     model
 }
 
@@ -42,7 +42,7 @@ fn json_file_gets_a_clear_error() {
     std::fs::write(&path, br#"{"layers": []}"#).unwrap();
     let err = Sequential::load(&path).unwrap_err();
     std::fs::remove_file(&path).ok();
-    assert!(matches!(err, NNError::Format { .. }));
+    assert!(matches!(err, Error::Format { .. }));
     assert!(err.to_string().contains("JSON"), "{err}");
 }
 
@@ -52,7 +52,7 @@ fn file_of_another_type_is_an_error() {
     nn::format::save(&vec![1u8, 2, 3], &path).unwrap();
     let result = Sequential::load(&path);
     std::fs::remove_file(&path).ok();
-    assert!(matches!(result, Err(NNError::Format { .. })));
+    assert!(matches!(result, Err(Error::Format { .. })));
 }
 
 #[test]

@@ -41,7 +41,7 @@ use nn::retrieval::{
 };
 use nn::schedule::Schedule;
 use nn::text::{Bpe, Passage, load_documents, split_passages, split_sentences};
-use nn::{NNError, Optimizer};
+use nn::{Error, Optimizer};
 
 const QUESTIONS: &str = "Is Euclidean geometry true?|\
 How did the Hindus write the number zero?|\
@@ -54,7 +54,7 @@ Why do we believe in induction?";
 /// joined to the next one.
 const MIN_SENTENCE_TOKENS: usize = 6;
 
-fn main() -> Result<(), NNError> {
+fn main() -> Result<(), Error> {
     let mut args = common::Args::parse();
     let dim = args.get("dim", 128);
     let n_layers = args.get("layers", 2);
@@ -170,7 +170,7 @@ struct TrainSettings {
     passage_chars: usize,
 }
 
-fn train(s: &TrainSettings) -> Result<Retriever, NNError> {
+fn train(s: &TrainSettings) -> Result<Retriever, Error> {
     // --- 1. Passages ---------------------------------------------------
     let documents = load_documents(&s.corpus)?;
     let passages: Vec<Passage> = documents
@@ -287,8 +287,8 @@ fn train(s: &TrainSettings) -> Result<Retriever, NNError> {
         s.steps.max(1),
         s.peak_lr / 20.0,
     );
-    let mut optimizer = Optimizer::adam_w(schedule.at(0), 0.01);
-    let mut train_rng = ndarray_rand::rand::rng();
+    let mut optimizer = Optimizer::adamw(schedule.at(0), 0.01);
+    let mut train_rng = nn::random::fork();
     let start = Instant::now();
     let mut recent_loss = 0.0;
 

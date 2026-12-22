@@ -24,9 +24,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::autograd::Tensor;
 
-/// Default learning rate of [`Optimizer::default`].
-pub const DEFAULT_LEARNING_RATE: Float = 0.1;
-
 /// Updates parameters from the gradients computed in the backward pass.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub enum Optimizer {
@@ -55,7 +52,7 @@ impl Optimizer {
     /// Adam with decoupled weight decay (AdamW): every step also shrinks
     /// the parameters by `learning_rate * weight_decay * p`, which keeps
     /// weights small. Typical `weight_decay` is `0.01` to `0.1`.
-    pub fn adam_w(learning_rate: Float, weight_decay: Float) -> Self {
+    pub fn adamw(learning_rate: Float, weight_decay: Float) -> Self {
         let mut adam = Adam::new(learning_rate);
         adam.weight_decay = weight_decay;
         Self::Adam(adam)
@@ -78,6 +75,20 @@ impl Optimizer {
         }
     }
 
+    /// Forgets the memory kept between steps (momentum, Adam's running
+    /// averages and step count), keeping the settings. The next step
+    /// starts as if it were the first. Also makes a saved model smaller.
+    pub fn reset(&mut self) {
+        match self {
+            Self::Sgd(sgd) => sgd.velocities.clear(),
+            Self::Adam(adam) => {
+                adam.t = 0;
+                adam.m.clear();
+                adam.v.clear();
+            }
+        }
+    }
+
     /// Applies one update to every parameter, using the gradient left by
     /// the last [`Tensor::backward`]. Parameters without a gradient are
     /// skipped.
@@ -86,12 +97,6 @@ impl Optimizer {
             Self::Sgd(sgd) => sgd.step(params),
             Self::Adam(adam) => adam.step(params),
         }
-    }
-}
-
-impl Default for Optimizer {
-    fn default() -> Self {
-        Self::sgd(DEFAULT_LEARNING_RATE)
     }
 }
 

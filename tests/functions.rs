@@ -1,12 +1,12 @@
 mod common;
 
 use common::{TINY, assert_close, numeric_grad, random};
-use ndarray::{Array2, Axis, array};
+use ndarray::{Axis, array};
 use nn::Float;
 use nn::autograd::GRADIENT_TOLERANCE;
-use nn::functions::{
-    accuracy, argmax, cce_grad, cce_mean, clamp64, relu, relu_grad, softmax,
-    softmax_and_cce_grad,
+use nn::functions::{accuracy, argmax};
+use nn::manual::{
+    cce_grad, cce_mean, relu, relu_grad, softmax, softmax_and_cce_grad,
 };
 
 // ---------------------------------------------------------------- relu
@@ -135,21 +135,4 @@ fn accuracy_counts_matches() {
     let pred = array![[0.1, 0.9], [0.8, 0.2], [0.3, 0.7], [0.6, 0.4]];
     let targets = array![[0.0, 1.0], [1.0, 0.0], [1.0, 0.0], [1.0, 0.0]];
     assert_eq!(accuracy(&pred, &targets), 0.75);
-}
-
-// ---------------------------------------------------------------- clamp64
-
-#[test]
-fn clamp64_replaces_nan_with_zero() {
-    let mut x = array![[Float::NAN, 1.0]];
-    clamp64(&mut x);
-    assert_eq!(x, array![[0.0, 1.0]]);
-}
-
-/// Regression: `-inf` used to be mapped to `Float::MAX`.
-#[test]
-fn clamp64_preserves_sign_of_infinity() {
-    let mut x: Array2<Float> = array![[Float::INFINITY, Float::NEG_INFINITY]];
-    clamp64(&mut x);
-    assert_eq!(x, array![[Float::MAX, Float::MIN]]);
 }

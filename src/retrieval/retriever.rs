@@ -4,7 +4,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::{TextEncoder, VectorIndex};
-use crate::NNError;
+use crate::Error;
 use crate::text::{Bpe, Passage};
 
 /// Everything needed to search a corpus: the tokenizer, the trained
@@ -48,12 +48,12 @@ impl Retriever {
     }
 
     /// Writes the model in nn's binary format ([`crate::format`]).
-    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), NNError> {
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), Error> {
         crate::format::save(self, path)
     }
 
     /// Reads a file written by `save`.
-    pub fn load(path: impl AsRef<Path>) -> Result<Self, NNError> {
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
         crate::format::load(path)
     }
 }

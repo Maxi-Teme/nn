@@ -118,9 +118,9 @@ impl TextEncoder {
         let mut pooled = Vec::with_capacity(lengths.len());
         for range in ranges(&lengths) {
             let n = range.len() as Float;
-            pooled.push(x.slice_rows(range).sum_cols().scale(1.0 / n));
+            pooled.push(x.narrow(0, range).sum_axis(0).scale(1.0 / n));
         }
-        normalize_rows(&Tensor::concat_rows(&pooled))
+        normalize_rows(&Tensor::concat(&pooled, 0))
     }
 
     /// Encodes many token sequences without recording a graph, `batch` at
@@ -162,6 +162,6 @@ pub(crate) fn ranges(lengths: &[usize]) -> Vec<Range<usize>> {
 
 /// Scales every row to length 1: `x / sqrt(sum(x^2))`.
 fn normalize_rows(x: &Tensor) -> Tensor {
-    let inv_norm = x.powf(2.0).sum_rows().add_scalar(1e-12).powf(-0.5);
+    let inv_norm = x.powf(2.0).sum_axis(1).add_scalar(1e-12).powf(-0.5);
     x.mul(&inv_norm)
 }

@@ -16,7 +16,7 @@ use std::path::Path;
 
 use memmap2::Mmap;
 
-use crate::NNError;
+use crate::Error;
 
 // The bytes are reinterpreted as `u16` in place, which reads them as
 // little-endian only on little-endian machines (x86 and Apple Silicon).
@@ -36,7 +36,7 @@ impl TokenFile {
     ///
     /// Fails if the file cannot be opened or mapped, or if its length is
     /// odd (not a whole number of `u16`).
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, NNError> {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let file = File::open(path.as_ref())?;
         let len = file.metadata()?.len();
         if len % 2 != 0 {
@@ -92,7 +92,7 @@ pub struct TokenWriter {
 }
 
 impl TokenWriter {
-    pub fn create(path: impl AsRef<Path>) -> Result<Self, NNError> {
+    pub fn create(path: impl AsRef<Path>) -> Result<Self, Error> {
         Ok(Self {
             writer: BufWriter::with_capacity(1 << 20, File::create(path)?),
             written: 0,
@@ -101,14 +101,19 @@ impl TokenWriter {
 
     /// Appends `ids`.
     ///
-    /// # Panics
+    /// # Errors
     ///
-    /// Panics if an id does not fit in `u16`.
-    pub fn write(&mut self, ids: &[usize]) -> Result<(), NNError> {
+    /// Fails if writing fails or an id does not fit in `u16` (a
+    /// vocabulary of more than 65 536 tokens). Nothing is written then.
+    pub fn write(&mut self, ids: &[usize]) -> Result<(), Error> {
         let mut bytes = Vec::with_capacity(ids.len() * 2);
         for &id in ids {
-            let id = u16::try_from(id)
-                .unwrap_or_else(|_| panic!("token id {id} does not fit u16"));
+            let id = u16::try_from(id).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("token id {id} does not fit in a u16 token file"),
+                )
+            })?;
             bytes.extend_from_slice(&id.to_le_bytes());
         }
         self.writer.write_all(&bytes)?;
@@ -122,7 +127,7 @@ impl TokenWriter {
     }
 
     /// Flushes the file and returns the number of tokens written.
-    pub fn finish(mut self) -> Result<usize, NNError> {
+    pub fn finish(mut self) -> Result<usize, Error> {
         self.writer.flush()?;
         Ok(self.written)
     }

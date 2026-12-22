@@ -13,10 +13,13 @@ use ndarray_rand::RandomExt;
 use ndarray_rand::rand_distr::Uniform;
 use nn::Float;
 use nn::autograd::{GRADIENT_TOLERANCE, Tensor, check_gradients};
-use nn::conversions::one_hot_encode;
+use nn::data::one_hot;
 use nn::random::set_seed;
 use nn::recurrent::Output;
-use nn::{Conv1d, Gru, Layer, Loss, Lstm, MaxPool1d, Optimizer, Sequential};
+use nn::{
+    Conv1d, Dense, Gru, Layer, Loss, Lstm, MaxPool1d, Optimizer, ReLU,
+    Sequential,
+};
 
 fn random_nd(shape: &[usize]) -> ArrayD<Float> {
     ArrayD::random(IxDyn(shape), Uniform::new(-1.0, 1.0).expect("range"))
@@ -46,7 +49,8 @@ fn check(params: &[Tensor], f: impl Fn() -> Tensor) {
     );
 }
 
-/// The 1-D convolution written as the loops of its definition.
+/// The 1-D convolution written as the loops of its definition, on
+/// `(batch, length, channels)` with `(kernel, in, out)` weights.
 fn naive_conv1d(
     x: &ArrayD<Float>,
     w: &ArrayD<Float>,
@@ -54,10 +58,10 @@ fn naive_conv1d(
     stride: usize,
     padding: usize,
 ) -> ArrayD<Float> {
-    let (n, c, len) = (x.shape()[0], x.shape()[1], x.shape()[2]);
-    let (c_out, k) = (w.shape()[0], w.shape()[2]);
+    let (n, len, c) = (x.shape()[0], x.shape()[1], x.shape()[2]);
+    let (k, c_out) = (w.shape()[0], w.shape()[2]);
     let out_len = (len + 2 * padding - k) / stride + 1;
-    let mut y = ArrayD::zeros(IxDyn(&[n, c_out, out_len]));
+    let mut y = ArrayD::zeros(IxDyn(&[n, out_len, c_out]));
     for bi in 0..n {
         for o in 0..c_out {
             for t in 0..out_len {
@@ -66,11 +70,11 @@ fn naive_conv1d(
                     for ki in 0..k {
                         let at = (t * stride + ki) as isize - padding as isize;
                         if (0..len as isize).contains(&at) {
-                            sum += w[[o, ci, ki]] * x[[bi, ci, at as usize]];
+                            sum += w[[ki, ci, o]] * x[[bi, at as usize, ci]];
                         }
                     }
                 }
-                y[[bi, o, t]] = sum;
+                y[[bi, t, o]] = sum;
             }
         }
     }
@@ -82,8 +86,8 @@ fn conv1d_matches_direct_loops() {
     for (stride, padding, kernel) in
         [(1, 0, 3), (1, 2, 5), (2, 1, 3), (3, 0, 2)]
     {
-        let x = random_nd(&[2, 3, 11]);
-        let w = random_nd(&[4, 3, kernel]);
+        let x = random_nd(&[2, 11, 3]);
+        let w = random_nd(&[kernel, 3, 4]);
         let b = random_nd(&[4]);
         let expected = naive_conv1d(&x, &w, &b, stride, padding);
         let got = Tensor::new(x).conv1d(
@@ -99,7 +103,7 @@ fn conv1d_matches_direct_loops() {
 #[test]
 fn conv1d_gradients() {
     for (stride, padding) in [(1, 1), (2, 0)] {
-        let (x, w, b) = (param(&[2, 2, 7]), param(&[3, 2, 3]), param(&[3]));
+        let (x, w, b) = (param(&[2, 7, 2]), param(&[3, 2, 3]), param(&[3]));
         check(&[x.clone(), w.clone(), b.clone()], || {
             weighted_sum(&x.conv1d(&w, &b, stride, padding))
         });
@@ -108,25 +112,26 @@ fn conv1d_gradients() {
 
 #[test]
 fn max_pool1d_values_and_gradients() {
+    // Two channels over five steps: (batch, steps, channels).
     let x = Tensor::param(
-        array![[[1.0, 3.0, 2.0, -1.0, 5.0], [0.0, -2.0, 4.0, 4.5, 9.0]]]
+        array![[[1.0, 0.0], [3.0, -2.0], [2.0, 4.0], [-1.0, 4.5], [5.0, 9.0]]]
             .into_dyn(),
     );
     let y = x.max_pool1d(2);
     // The fifth step is left over and dropped.
-    assert_close(&*y.value(), &array![[[3.0, 2.0], [0.0, 4.5]]], 0.0);
+    assert_close(&*y.value(), &array![[[3.0, 0.0], [2.0, 4.5]]], 0.0);
     weighted_sum(&y).backward();
     let grad = x.grad().expect("gradient").to_owned();
     assert_close(
         &grad,
-        &array![[[0.0, 1.0, 1.1, 0.0, 0.0], [1.2, 0.0, 0.0, 1.3, 0.0]]],
+        &array![[[0.0, 1.1], [1.0, 0.0], [1.2, 0.0], [0.0, 1.3], [0.0, 0.0]]],
         TINY,
     );
 
     // Distinct values keep finite differences away from ties.
     let x = Tensor::param(
         Array1::from_iter((0..2 * 3 * 8).map(|i| ((i * 37) % 101) as Float))
-            .into_shape_with_order((2, 3, 8))
+            .into_shape_with_order((2, 8, 3))
             .expect("same entries"),
     );
     check(&[x.clone()], || weighted_sum(&x.max_pool1d(3)));
@@ -134,36 +139,31 @@ fn max_pool1d_values_and_gradients() {
 
 #[test]
 fn conv1d_layer_reads_steps_by_channels() {
-    let conv = Conv1d::new(2, 3, 3, 1, 1);
+    let conv = Conv1d::new(2, 3, 3).with_padding(1);
     // Two samples of 5 steps with 2 channels, as rows of 10.
     let rows = Array2::from_shape_fn((2, 10), |(i, j)| (i * 10 + j) as Float);
     let got = conv.forward(&Tensor::new(rows.clone()));
     assert_eq!(got.shape(), [2, 15]);
-    assert_eq!(conv.n_outputs(10), 15);
+    assert_eq!(Layer::from(conv.clone()).output_width(10).unwrap(), 15);
 
-    // The same through the tensor operation on (batch, channels, steps).
-    let channels_first = rows
+    // The same as the operation on (batch, steps, channels).
+    let sequences = rows
         .into_shape_with_order((2, 5, 2))
         .expect("steps x channels")
-        .permuted_axes([0, 2, 1]);
-    let expected = Tensor::new(channels_first.to_owned()).conv1d(
-        &conv.weights,
-        &conv.biases,
+        .into_dyn();
+    let expected = naive_conv1d(
+        &sequences,
+        &conv.weights.value(),
+        &conv.biases.value(),
         1,
         1,
-    );
-    let expected = expected
-        .value()
-        .clone()
-        .permuted_axes(IxDyn(&[0, 2, 1]))
-        .as_standard_layout()
-        .into_shape_with_order((2, 15))
-        .expect("rows")
-        .to_owned();
+    )
+    .into_shape_with_order(IxDyn(&[2, 15]))
+    .expect("rows");
     assert_close(&*got.value(), &expected, TINY);
 
     let pool = MaxPool1d::new(3, 2);
-    assert_eq!(pool.n_outputs(15), 6);
+    assert_eq!(Layer::from(pool.clone()).output_width(15).unwrap(), 6);
     assert_eq!(pool.forward(&got).shape(), [2, 6]);
 }
 
@@ -330,23 +330,23 @@ fn parameter_counts() {
 fn first_step_task() -> (Array2<Float>, Array2<Float>) {
     let n = 32;
     let mut x = random_nd(&[n, 10]).into_dimensionality().expect("rows");
-    let mut labels = Array1::<Float>::zeros(n);
+    let mut labels = vec![0; n];
     for i in 0..n {
         let class = i % 2;
-        labels[i] = class as Float;
+        labels[i] = class;
         x[(i, 0)] = if class == 1 { 1.0 } else { -1.0 };
     }
-    (x, one_hot_encode(labels).expect("labels"))
+    (x, one_hot(&labels, 2).expect("labels"))
 }
 
 fn train_and_check(model: &mut Sequential) {
     let (x, y) = first_step_task();
     model
-        .set_loss_fn(Loss::new_scce())
+        .set_loss(Loss::SoftmaxCrossEntropy)
         .set_optimizer(Optimizer::adam(2e-2));
     let before = model.loss(&x, &y).expect("loss");
     for _ in 0..150 {
-        model.fit(&x, &y).expect("fit");
+        model.train_step(&x, &y).expect("fit");
     }
     let after = model.loss(&x, &y).expect("loss");
     assert!(after < before * 0.2, "loss went from {before} to {after}");
@@ -375,9 +375,9 @@ fn stacked_gru_learns_to_remember() {
     set_seed(1);
     let mut model = Sequential::new();
     model
-        .add_layer(Layer::new_gru(1, 8, Output::Sequence))
-        .add_layer(Layer::new_gru(8, 8, Output::Last))
-        .add_layer(Layer::new_dense(8, 2));
+        .add(Gru::new(1, 8, Output::Sequence))
+        .add(Gru::new(8, 8, Output::Last))
+        .add(Dense::new(8, 2));
     train_and_check(&mut model);
 }
 
@@ -386,11 +386,11 @@ fn conv_then_lstm_learns_to_remember() {
     set_seed(2);
     let mut model = Sequential::new();
     model
-        .add_layer(Layer::new_conv1d(1, 4, 3, 1, 1))
-        .add_layer(Layer::new_relu())
-        .add_layer(Layer::new_max_pool1d(4, 2))
-        .add_layer(Layer::new_lstm(4, 8, Output::Last))
-        .add_layer(Layer::new_dense(8, 2));
+        .add(Conv1d::new(1, 4, 3).with_padding(1))
+        .add(ReLU)
+        .add(MaxPool1d::new(4, 2))
+        .add(Lstm::new(4, 8, Output::Last))
+        .add(Dense::new(8, 2));
     train_and_check(&mut model);
 }
 
@@ -398,9 +398,9 @@ fn conv_then_lstm_learns_to_remember() {
 fn sequence_layers_work_for_any_length() {
     let mut model = Sequential::new();
     model
-        .add_layer(Layer::new_conv1d(1, 2, 3, 1, 0))
-        .add_layer(Layer::new_gru(2, 5, Output::Last))
-        .add_layer(Layer::new_dense(5, 1));
+        .add(Conv1d::new(1, 2, 3))
+        .add(Gru::new(2, 5, Output::Last))
+        .add(Dense::new(5, 1));
     for steps in [3, 7, 20] {
         let out = model.predict(&Array2::zeros((4, steps))).unwrap();
         assert_eq!(out.dim(), (4, 1));

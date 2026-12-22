@@ -53,9 +53,9 @@ fn adam_first_step_has_learning_rate_size() {
 }
 
 #[test]
-fn adam_w_shrinks_weights_without_gradient_signal() {
+fn adamw_shrinks_weights_without_gradient_signal() {
     let p = Tensor::param(array![[2.0]]);
-    let mut optimizer = Optimizer::adam_w(0.1, 0.5);
+    let mut optimizer = Optimizer::adamw(0.1, 0.5);
     for _ in 0..10 {
         p.zero_grad();
         // Zero gradient: only weight decay acts.
@@ -173,16 +173,16 @@ fn sequential_trains_with_adam_in_mini_batches() {
 
     let mut model = Sequential::new();
     model
-        .add_layer(nn::Layer::new_dense(2, 16))
-        .add_layer(nn::Layer::new_relu())
-        .add_layer(nn::Layer::new_dense(16, 2));
+        .add(nn::Dense::new(2, 16))
+        .add(nn::ReLU)
+        .add(nn::Dense::new(16, 2));
     model
-        .set_loss_fn(Loss::new_scce())
+        .set_loss(Loss::SoftmaxCrossEntropy)
         .set_optimizer(Optimizer::adam(0.01));
 
     let before = model.loss(&x, &y).unwrap();
     for _ in 0..50 {
-        model.fit_epoch(&x, &y, 16).unwrap();
+        model.train_epoch(&x, &y, 16).unwrap();
     }
     assert!(model.loss(&x, &y).unwrap() < before / 4.0);
     assert!(model.accuracy(&x, &y).unwrap() > 0.95);

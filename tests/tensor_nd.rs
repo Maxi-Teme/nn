@@ -121,6 +121,26 @@ fn reshape_checks_the_size() {
     param(&[2, 3]).reshape(&[4, 2]);
 }
 
+/// Orders that keep the batch axis and rotate the rest run as blocked
+/// transposes: they must agree with ndarray, forward and backward.
+#[test]
+fn permute_rotations_match_ndarray() {
+    let x = param(&[3, 5, 7, 2, 33]);
+    for axes in [[0, 2, 3, 4, 1], [0, 4, 1, 2, 3], [0, 3, 4, 1, 2]] {
+        let expected = x
+            .value()
+            .clone()
+            .permuted_axes(IxDyn(&axes))
+            .as_standard_layout()
+            .into_owned();
+        assert_eq!(*x.permute(&axes).value(), expected);
+    }
+    let small = param(&[2, 3, 2, 4]);
+    check(&[small.clone()], || {
+        weighted_sum(&small.permute(&[0, 3, 1, 2]))
+    });
+}
+
 #[test]
 #[should_panic(expected = "is not an order")]
 fn permute_checks_the_axes() {
@@ -200,9 +220,9 @@ fn axis_reductions() {
     let total: Float = x.value().sum();
     assert!((x.sum_axis(1).sum_axis(0).sum().item() - total).abs() < TINY);
     assert!((x.mean().item() - total / 24.0).abs() < TINY);
-    // sum_rows and mean_rows act on the last axis.
-    assert_eq!(x.sum_rows().shape(), [2, 3, 1]);
-    check(&[x.clone()], || weighted_sum(&x.mean_rows()));
+    // sum_axis and mean_axis on the last axis keep it with length 1.
+    assert_eq!(x.sum_axis(2).shape(), [2, 3, 1]);
+    check(&[x.clone()], || weighted_sum(&x.mean_axis(2)));
 }
 
 #[test]

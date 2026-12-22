@@ -28,29 +28,37 @@ cargo run --release --features accelerate --example benchmark   # macOS
   products, reshape and permute. Build a computation from `Tensor` operations, call `backward()`
   on the loss, and every parameter holds its gradient. Includes gradient
   checking against finite differences.
-- `Sequential` model with `fit` (one full-batch step) and `fit_epoch`
-  (shuffled mini-batches)
-- Layers: `Dense`, `Conv2d`, `MaxPool2d`, `ReLU`, `Softmax`, `Dropout`
-  (inverted dropout), all forward-only: autograd derives their gradients.
-  `Tensor::conv2d` and `Tensor::max_pool2d` work on `(batch, channels,
-  height, width)` images; convolution runs as one matrix product (im2col)
-- Sequence layers: `Conv1d`, `MaxPool1d` and the recurrent `Gru` and
-  `Lstm` (`nn::recurrent`). They read each row as a sequence of steps
-  with the features of each step side by side, work for any length, and
-  stack (`Conv1d` into `Gru`, `Gru` into `Gru`). The recurrent layers are
-  plain tensor operations per step, so autograd does backpropagation
-  through time. `Tensor::conv1d` and `Tensor::max_pool1d` work on
-  `(batch, channels, length)`
+- `Sequential`: a stack of layers with `train_step` (one step on the
+  given rows), `train_epoch` (shuffled mini-batches), `predict`, `loss`,
+  `accuracy`, optional gradient clipping, and save/load. Its methods
+  check the data and return `nn::Error` if it does not fit the model.
+  `forward` gives the autograd graph for training loops of your own
+- Layers: `Dense`, `Conv2d`, `MaxPool2d`, `Conv1d`, `MaxPool1d`, the
+  recurrent `Gru` and `Lstm` (`nn::recurrent`), `Dropout` (inverted
+  dropout), and the activations `ReLU`, `Sigmoid`, `Tanh`, `Softmax`. All
+  are forward-only: autograd derives their gradients, including
+  backpropagation through time for the recurrent layers
+- One layout everywhere: features on the last axis. A row per sample;
+  an image row is `(height, width, channels)` flattened, a sequence row
+  `(steps, features)` flattened, oldest step first. So a time series or a
+  grey image needs no rearranging, sequence layers work for any length
+  and stack (`Conv1d` into `Gru`, `Gru` into `Gru`), and `Dense` follows
+  any of them. The tensor operations `Tensor::conv2d` and
+  `Tensor::conv1d` take `(batch, height, width, channels)` and `(batch,
+  length, channels)` (as TensorFlow; PyTorch puts channels first) with
+  `(kernel_h, kernel_w, in, out)` kernels, and run as one matrix product
+  (im2col)
 - Seedable randomness (`random::set_seed`): the same seed gives the same
-  initial weights, batch order and dropout masks
-- Losses: categorical cross-entropy, and softmax combined with
-  categorical cross-entropy (`Loss::new_scce`, faster and more stable);
-  for predicting numbers, squared error and Huber loss (`Tensor::mse`,
-  `Tensor::huber`)
+  initial weights, batch order and dropout masks; `random::fork` gives a
+  generator that follows the seed for functions that take one
+- Losses (`Loss`): softmax cross-entropy on raw scores (the default),
+  cross-entropy on probabilities, and for predicting numbers mean squared
+  error and Huber loss (also as `Tensor::mse`, `Tensor::huber`)
 - Optimizers: SGD (with optional momentum), Adam and AdamW; gradient
   clipping
 - Learning-rate schedules: constant, step decay, warmup plus cosine decay
-- Mini-batch iteration (`data::batches`)
+- Data helpers (`nn::data`): mini-batch iteration, one-hot labels, the
+  spiral toy dataset
 - Text: corpus loading (a file or a folder of books, Project Gutenberg
   headers stripped), a byte-level BPE tokenizer, and memory-mapped token
   files (`TokenFile`) for corpora too large for RAM
@@ -69,30 +77,33 @@ cargo run --release --features accelerate --example benchmark   # macOS
 - Save and load models, tokenizers and checkpoints in a compact binary
   format (`nn::format`: a short header, then the values encoded with
   [postcard](https://docs.rs/postcard), about 4 bytes per parameter)
-- Helpers: one-hot encoding, spiral test data
+- `nn::manual`: the hand-written forward and backward formulas of the
+  book, which the library no longer needs; `nnfs_manual` trains with
+  them and the tests check autograd against them
 
 ## Example
 
 ```rust
-use nn::conversions::one_hot_encode;
-use nn::helpers::spiral_data;
-use nn::{Layer, Loss, Optimizer, Sequential};
+use nn::data::{one_hot, spiral};
+use nn::{Dense, Optimizer, ReLU, Sequential};
 
-fn main() -> Result<(), nn::NNError> {
-    let (x, labels) = spiral_data(100, 3);
-    let y = one_hot_encode(labels)?;
+fn main() -> Result<(), nn::Error> {
+    let (x, labels) = spiral(100, 3);
+    let y = one_hot(&labels, 3)?;
 
+    // Softmax cross-entropy is the default loss, Adam with learning rate
+    // 1e-3 the default optimizer.
     let mut model = Sequential::new();
     model
-        .add_layer(Layer::new_dense(2, 64))
-        .add_layer(Layer::new_relu())
-        .add_layer(Layer::new_dense(64, 3));
-    model
-        .set_loss_fn(Loss::new_scce())
-        .set_optimizer(Optimizer::sgd(1.0));
+        .add(Dense::new(2, 64))
+        .add(ReLU)
+        .add(Dense::new(64, 64))
+        .add(ReLU)
+        .add(Dense::new(64, 3))
+        .set_optimizer(Optimizer::adam(0.005));
 
-    for _ in 0..1000 {
-        model.fit_epoch(&x, &y, 32)?;
+    for _ in 0..300 {
+        model.train_epoch(&x, &y, 32)?;
     }
     println!("accuracy: {}", model.accuracy(&x, &y)?);
 
@@ -101,6 +112,16 @@ fn main() -> Result<(), nn::NNError> {
     Ok(())
 }
 ```
+
+For numbers instead of classes, end in a `Dense` layer with one output
+per number and pick a regression loss:
+`model.set_loss(Loss::MeanSquaredError)`. For recurrent layers, clip the
+gradients: `model.set_max_grad_norm(Some(1.0))`.
+
+Errors: anything that reads files or checks data from outside the
+program returns `nn::Error`. Mistakes in the calling code (multiplying
+tensors of mismatched shapes, a pooling window of 0) panic, as in
+`ndarray`, and every such function says so in its documentation.
 
 ## Autograd in five lines
 

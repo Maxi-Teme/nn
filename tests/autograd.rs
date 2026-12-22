@@ -13,7 +13,7 @@ use nn::Float;
 use nn::autograd::{
     AsMatrix, GRADIENT_TOLERANCE, Tensor, check_gradients, no_grad,
 };
-use nn::functions::softmax_and_cce_grad;
+use nn::manual::{softmax, softmax_and_cce_grad};
 
 const TOL: Float = GRADIENT_TOLERANCE;
 
@@ -126,9 +126,9 @@ fn reductions() {
     let a = param(3, 4);
     check(&[a.clone()], || a.sum());
     check(&[a.clone()], || a.mean());
-    check(&[a.clone()], || weighted_sum(&a.sum_rows()));
-    check(&[a.clone()], || weighted_sum(&a.mean_rows()));
-    check(&[a.clone()], || weighted_sum(&a.sum_cols()));
+    check(&[a.clone()], || weighted_sum(&a.sum_axis(1)));
+    check(&[a.clone()], || weighted_sum(&a.mean_axis(1)));
+    check(&[a.clone()], || weighted_sum(&a.sum_axis(0)));
 }
 
 #[test]
@@ -164,10 +164,8 @@ fn cross_entropy_gradient_matches_hand_derived_formula() {
         .scale(-1.0 / 4.0);
     loss.backward();
 
-    let expected = softmax_and_cce_grad(
-        &nn::functions::softmax(&logits.value().matrix()),
-        &targets,
-    );
+    let expected =
+        softmax_and_cce_grad(&softmax(&logits.value().matrix()), &targets);
     assert_close(&logits.grad().unwrap(), &expected, TINY);
 }
 
@@ -305,21 +303,23 @@ fn gather_rows_checks_indices() {
 fn slice_and_concat() {
     let a = param(4, 5);
     let b = param(4, 2);
-    check(&[a.clone()], || weighted_sum(&a.slice(1..3, 2..5)));
-    check(&[a.clone()], || weighted_sum(&a.slice_rows(0..2)));
-    check(&[a.clone()], || weighted_sum(&a.slice_cols(3..4)));
+    check(&[a.clone()], || {
+        weighted_sum(&a.narrow(0, 1..3).narrow(1, 2..5))
+    });
+    check(&[a.clone()], || weighted_sum(&a.narrow(0, 0..2)));
+    check(&[a.clone()], || weighted_sum(&a.narrow(1, 3..4)));
     check(&[a.clone(), b.clone()], || {
-        weighted_sum(&Tensor::concat_cols(&[a.clone(), b.clone(), a.clone()]))
+        weighted_sum(&Tensor::concat(&[a.clone(), b.clone(), a.clone()], 1))
     });
     check(&[a.clone()], || {
-        weighted_sum(&Tensor::concat_rows(&[a.slice_rows(2..4), a.clone()]))
+        weighted_sum(&Tensor::concat(&[a.narrow(0, 2..4), a.clone()], 0))
     });
 }
 
 #[test]
 fn concat_undoes_slice() {
     let a = Tensor::new(random(3, 4, -1.0, 1.0));
-    let joined = Tensor::concat_cols(&[a.slice_cols(0..1), a.slice_cols(1..4)]);
+    let joined = Tensor::concat(&[a.narrow(1, 0..1), a.narrow(1, 1..4)], 1);
     assert_eq!(*joined.value(), *a.value());
 }
 

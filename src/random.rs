@@ -6,6 +6,10 @@
 //! a run repeatable: the same seed gives the same initial weights, the same
 //! batch order and the same dropout masks (like `torch.manual_seed`).
 //!
+//! Functions that sample data, such as
+//! [`sample_batch`](crate::language_model::sample_batch), take a generator
+//! as an argument instead; [`fork`] gives one that follows the seed.
+//!
 //! The generator is per thread. Training runs its random parts on the
 //! thread that calls it, so a seed set there covers them.
 //!
@@ -33,6 +37,14 @@ thread_local! {
 /// Restarts this thread's generator from `seed`.
 pub fn set_seed(seed: u64) {
     RNG.with(|rng| *rng.borrow_mut() = StdRng::seed_from_u64(seed));
+}
+
+/// A new generator, seeded from this thread's generator. For code that
+/// takes a `&mut impl Rng`, such as
+/// [`sample_batch`](crate::language_model::sample_batch): after
+/// [`set_seed`], it draws the same numbers every run.
+pub fn fork() -> StdRng {
+    with_rng(StdRng::from_rng)
 }
 
 /// Runs `f` with this thread's generator.

@@ -49,7 +49,7 @@ use nn::reader::{
 };
 use nn::retrieval::{Bm25, Retriever};
 use nn::schedule::Schedule;
-use nn::{NNError, Optimizer};
+use nn::{Error, Optimizer};
 
 const QUESTIONS: &str = "Is Euclidean geometry true?|\
 How did the Hindus write the number zero?|\
@@ -58,7 +58,7 @@ What is a syllogism?|\
 How do the inhabitants of Flatland see each other?|\
 Who discovered non-Euclidean geometry?";
 
-fn main() -> Result<(), NNError> {
+fn main() -> Result<(), Error> {
     let mut args = common::Args::parse();
     let retrieval_path: String =
         args.get("retrieval", "data/models/retrieval.nn".to_owned());
@@ -234,7 +234,7 @@ struct TrainSettings {
     max_span: usize,
 }
 
-fn train(retriever: &Retriever, s: &TrainSettings) -> Result<Reader, NNError> {
+fn train(retriever: &Retriever, s: &TrainSettings) -> Result<Reader, Error> {
     let reader = Reader::new(s.config.clone(), &retriever.tokenizer);
 
     // --- 1. Recurring spans -------------------------------------------
@@ -329,8 +329,8 @@ fn train(retriever: &Retriever, s: &TrainSettings) -> Result<Reader, NNError> {
         s.steps.max(1),
         s.peak_lr / 20.0,
     );
-    let mut optimizer = Optimizer::adam_w(schedule.at(0), 0.01);
-    let mut train_rng = ndarray_rand::rand::rng();
+    let mut optimizer = Optimizer::adamw(schedule.at(0), 0.01);
+    let mut train_rng = nn::random::fork();
     let start = Instant::now();
     let mut recent_loss = 0.0;
 

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::autograd::{AsMatrix, Tensor, no_grad};
 use crate::retrieval::{TextEncoder, TextEncoderConfig};
-use crate::{Dense, NNError};
+use crate::{Dense, Error};
 
 use super::{SpanExample, WordBoundaries};
 use crate::retrieval::words;
@@ -140,11 +140,11 @@ impl Reader {
                 ))
             };
             let start_row = start
-                .slice_rows(row..row + len)
+                .narrow(0, row..row + len)
                 .t()
                 .add(&mask(self.words.starts(passage)));
             let end_row = end
-                .slice_rows(row..row + len)
+                .narrow(0, row..row + len)
                 .t()
                 .add(&mask(self.words.ends(passage)));
             out.push((start_row, end_row));
@@ -263,12 +263,12 @@ impl Reader {
     }
 
     /// Writes the model in nn's binary format ([`crate::format`]).
-    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), NNError> {
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), Error> {
         crate::format::save(self, path)
     }
 
     /// Reads a file written by `save`.
-    pub fn load(path: impl AsRef<Path>) -> Result<Self, NNError> {
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
         crate::format::load(path)
     }
 }

@@ -71,6 +71,16 @@ operations step by step so that autograd does backpropagation through
 time. `examples/time_series.rs` compares them with an MLP on a
 forecasting task.
 
+Then an API cleanup, with no backward compatibility kept: one
+`Sequential` for every layer stack (regression losses and gradient
+clipping included, so the time series example needs no loop of its
+own), layer types that convert into `Layer` (`model.add(Dense::new(2,
+8))`), one layout for all layers and convolutions (features on the last
+axis, `(batch, height, width, channels)` images), `nn::Error` returned
+where data or files come in, `nn::data` for batches, one-hot labels and
+the spiral data, and the hand-written NNFS formulas moved to
+`nn::manual`. Saved `.nn` files from before do not load.
+
 ### 2. Optimizers and training loop ✅
 
 Adam and AdamW, SGD with momentum (`src/optimizer.rs`), mini-batch

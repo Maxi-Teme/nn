@@ -2,33 +2,36 @@
 //! nodes with hand-written backward rules (like the fused layers in
 //! `fused.rs`).
 //!
-//! Images are 4-D tensors in the layout `(batch, channels, height, width)`
-//! ("NCHW", as in PyTorch). Sequences are 3-D, `(batch, channels,
-//! length)`, and run through the same code as images of height 1.
+//! Images are 4-D tensors in the layout `(batch, height, width, channels)`
+//! ("NHWC", as in TensorFlow): the last axis holds the features, as for
+//! every other operation in nn. Sequences are 3-D, `(batch, length,
+//! channels)`, and run through the same code as images of height 1.
+//! Kernels are `(kernel_h, kernel_w, in_channels, out_channels)`: like
+//! the weights of a dense layer, inputs first, outputs last.
 //!
 //! # Convolution as one matrix product ("im2col")
 //!
 //! A convolution slides a small kernel over the image and takes a dot
 //! product at every position. Written out directly that is six nested
-//! loops. The standard trick is to copy every image patch the kernel sees
-//! into a column of a matrix, `cols`, with one row per (input channel,
-//! kernel row, kernel column) and one column per (sample, output
-//! position). The whole convolution is then one matrix product,
+//! loops. The standard trick is to copy the image patch under every
+//! output position into a row of a matrix, `cols`: one row per (sample,
+//! output row, output column), one column per (kernel row, kernel column,
+//! input channel). The whole convolution is then one matrix product,
 //!
 //! ```text
-//! out = W · cols + b      W: out_channels x (in_channels * kh * kw)
+//! out = cols · W + b      W: (kh * kw * in_channels) x out_channels
 //! ```
 //!
 //! which runs on the fast matrix code (and Apple Accelerate with the
-//! `accelerate` feature). The backward rules are those of a dense layer:
-//! `dW = dout · colsᵀ`, `db = row sums of dout`, `dcols = Wᵀ · dout`, and
-//! `dcols` is added back into the image positions each patch came from
-//! ("col2im"). Patches overlap, so one pixel receives gradient from every
-//! patch that contained it.
+//! `accelerate` feature). Its rows are the output positions in order and
+//! its columns the output channels, so it already is the
+//! `(batch, out_h, out_w, out_channels)` result. The backward rules are
+//! those of a dense layer: `dW = colsᵀ · dout`, `db = column sums of
+//! dout`, `dcols = dout · Wᵀ`, and `dcols` is added back into the image
+//! positions each patch came from ("col2im"). Patches overlap, so one
+//! pixel receives gradient from every patch that contained it.
 
-use std::ops::Range;
-
-use ndarray::{Array1, Array2, ArrayD, ArrayView4, Ix4, IxDyn};
+use ndarray::{Array2, ArrayD, Axis, IxDyn};
 use rayon::prelude::*;
 
 use super::Tensor;
@@ -42,7 +45,7 @@ pub(crate) struct Window {
     pub kernel: (usize, usize),
     pub stride: (usize, usize),
     pub padding: (usize, usize),
-    /// `(channels, height, width)` of one input image.
+    /// `(height, width, channels)` of one input image.
     pub input: (usize, usize, usize),
     /// `(height, width)` of one output map.
     pub output: (usize, usize),
@@ -56,12 +59,12 @@ impl Window {
         padding: (usize, usize),
     ) -> Self {
         assert!(stride.0 > 0 && stride.1 > 0, "stride must be at least 1");
-        let (_, h, w) = input;
+        let (h, w, _) = input;
         let (kh, kw) = kernel;
         let (ph, pw) = padding;
         assert!(
-            h + 2 * ph >= kh && w + 2 * pw >= kw,
-            "kernel {kernel:?} is larger than the padded input {h}x{w} \
+            kh > 0 && kw > 0 && h + 2 * ph >= kh && w + 2 * pw >= kw,
+            "kernel {kernel:?} does not fit the padded input {h}x{w} \
              (padding {padding:?})"
         );
         let output = (
@@ -77,99 +80,71 @@ impl Window {
         }
     }
 
-    /// The output rows whose input row lies inside the image (not in the
-    /// zero padding) at kernel row `k`.
-    fn valid_rows(&self, k: usize) -> Range<usize> {
-        valid(
-            k,
-            self.input.1,
-            self.output.0,
-            self.stride.0,
-            self.padding.0,
-        )
+    /// The input pixel `(iy, ix)` under kernel offset `(ky, kx)` at output
+    /// position `(oy, ox)`, or `None` in the zero padding.
+    fn source(
+        &self,
+        (oy, ox): (usize, usize),
+        (ky, kx): (usize, usize),
+    ) -> Option<(usize, usize)> {
+        let iy = (oy * self.stride.0 + ky).checked_sub(self.padding.0)?;
+        let ix = (ox * self.stride.1 + kx).checked_sub(self.padding.1)?;
+        (iy < self.input.0 && ix < self.input.1).then_some((iy, ix))
     }
 
-    /// The same for output columns at kernel column `k`.
-    fn valid_columns(&self, k: usize) -> Range<usize> {
-        valid(
-            k,
-            self.input.2,
-            self.output.1,
-            self.stride.1,
-            self.padding.1,
-        )
+    /// Entries of one patch: `kh * kw * channels`.
+    fn patch_len(&self) -> usize {
+        self.kernel.0 * self.kernel.1 * self.input.2
     }
 }
 
-/// The output coordinates `o` whose input coordinate `o * s + k - p` (at
-/// kernel offset `k`, stride `s`, padding `p`) lies inside `0..len` rather
-/// than in the zero padding, for an output axis of `out_len`.
-fn valid(
-    k: usize,
-    len: usize,
-    out_len: usize,
-    s: usize,
-    p: usize,
-) -> Range<usize> {
-    let lo = if p > k { (p - k).div_ceil(s) } else { 0 };
-    let hi = if len + p > k {
-        ((len - 1 + p - k) / s + 1).min(out_len)
-    } else {
-        0
-    };
-    lo..hi.max(lo)
-}
-
-/// `(batch, channels, height, width)` of a 4-D value.
+/// `(batch, height, width, channels)` of a 4-D shape.
 fn dims4(op: &str, shape: &[usize]) -> (usize, usize, usize, usize) {
     match *shape {
-        [n, c, h, w] => (n, c, h, w),
+        [n, h, w, c] => (n, h, w, c),
         _ => panic!(
-            "{op} needs a (batch, channels, height, width) tensor, got \
+            "{op} needs a (batch, height, width, channels) tensor, got \
              shape {shape:?}"
         ),
     }
 }
 
-fn view4(a: &ArrayD<Float>) -> ArrayView4<'_, Float> {
-    a.view().into_dimensionality::<Ix4>().expect("4 axes")
+/// `(batch, length, channels)` of a 3-D shape.
+fn dims3(op: &str, shape: &[usize]) -> (usize, usize, usize) {
+    match *shape {
+        [n, len, c] => (n, len, c),
+        _ => panic!(
+            "{op} needs a (batch, length, channels) tensor, got shape \
+             {shape:?}"
+        ),
+    }
 }
 
-/// Copies every patch of `x` into a column: the result has one row per
-/// (channel, kernel row, kernel column) and one column per (sample,
-/// output row, output column). Padding positions are zero.
+/// Copies the patch under every output position of `x` into a row: the
+/// result has one row per (sample, output row, output column) and one
+/// column per (kernel row, kernel column, channel). Padding is zero.
 fn im2col(x: &[Float], n: usize, win: &Window) -> Array2<Float> {
-    let (c, h, w) = win.input;
+    let (h, w, c) = win.input;
     let (kh, kw) = win.kernel;
     let (oh, ow) = win.output;
-    let ((sy, sx), (py, px)) = (win.stride, win.padding);
-    let positions = oh * ow;
-    let mut cols = Array2::zeros((c * kh * kw, n * positions));
+    let patch = win.patch_len();
+    let mut cols = Array2::zeros((n * oh * ow, patch));
 
-    // Every row is one (channel, ky, kx) and can be filled independently.
+    // Every sample fills its own block of rows.
     cols.as_slice_mut()
         .expect("new arrays are contiguous")
-        .par_chunks_mut(n * positions)
+        .par_chunks_mut(oh * ow * patch)
         .enumerate()
-        .for_each(|(row_index, row)| {
-            let ci = row_index / (kh * kw);
-            let (ky, kx) = ((row_index / kw) % kh, row_index % kw);
-            let rows = win.valid_rows(ky);
-            let columns = win.valid_columns(kx);
-            for b in 0..n {
-                let image = &x[(b * c + ci) * h * w..][..h * w];
-                for oy in rows.clone() {
-                    let iy = oy * sy + ky - py;
-                    let source = &image[iy * w..][..w];
-                    let out = &mut row[b * positions + oy * ow..][..ow];
-                    if sx == 1 {
-                        let shift = kx + columns.start - px;
-                        out[columns.clone()].copy_from_slice(
-                            &source[shift..shift + columns.len()],
-                        );
-                    } else {
-                        for ox in columns.clone() {
-                            out[ox] = source[ox * sx + kx - px];
+        .for_each(|(b, rows)| {
+            let image = &x[b * h * w * c..][..h * w * c];
+            for (position, row) in rows.chunks_mut(patch).enumerate() {
+                let out = (position / ow, position % ow);
+                for ky in 0..kh {
+                    for kx in 0..kw {
+                        if let Some((iy, ix)) = win.source(out, (ky, kx)) {
+                            row[(ky * kw + kx) * c..][..c].copy_from_slice(
+                                &image[(iy * w + ix) * c..][..c],
+                            );
                         }
                     }
                 }
@@ -179,37 +154,33 @@ fn im2col(x: &[Float], n: usize, win: &Window) -> Array2<Float> {
 }
 
 /// The reverse of [`im2col`]: adds every entry of `cols` back to the input
-/// position it was copied from.
+/// position it was copied from. Returns `(n, height, width, channels)`.
 fn col2im(cols: &Array2<Float>, n: usize, win: &Window) -> ArrayD<Float> {
-    let (c, h, w) = win.input;
+    let (h, w, c) = win.input;
     let (kh, kw) = win.kernel;
     let (oh, ow) = win.output;
-    let ((sy, sx), (py, px)) = (win.stride, win.padding);
-    let positions = oh * ow;
+    let patch = win.patch_len();
     let cols = cols.as_standard_layout();
     let cols = cols.as_slice().expect("standard layout");
-    let mut dx = ArrayD::zeros(IxDyn(&[n, c, h, w]));
+    let mut dx = ArrayD::zeros(IxDyn(&[n, h, w, c]));
 
-    // Every (sample, channel) plane only receives from its own rows and
-    // columns, so planes are filled in parallel without conflicts.
+    // Every sample only receives from its own rows, so samples are
+    // filled in parallel without conflicts.
     dx.as_slice_mut()
         .expect("new arrays are contiguous")
-        .par_chunks_mut(h * w)
-        .enumerate()
-        .for_each(|(plane_index, plane)| {
-            let (b, ci) = (plane_index / c, plane_index % c);
-            for ky in 0..kh {
-                for kx in 0..kw {
-                    let row_index = (ci * kh + ky) * kw + kx;
-                    let row = &cols[row_index * n * positions..]
-                        [b * positions..][..positions];
-                    let columns = win.valid_columns(kx);
-                    for oy in win.valid_rows(ky) {
-                        let iy = oy * sy + ky - py;
-                        let target = &mut plane[iy * w..][..w];
-                        let source = &row[oy * ow..][..ow];
-                        for ox in columns.clone() {
-                            target[ox * sx + kx - px] += source[ox];
+        .par_chunks_mut(h * w * c)
+        .zip(cols.par_chunks(oh * ow * patch))
+        .for_each(|(image, rows)| {
+            for (position, row) in rows.chunks(patch).enumerate() {
+                let out = (position / ow, position % ow);
+                for ky in 0..kh {
+                    for kx in 0..kw {
+                        if let Some((iy, ix)) = win.source(out, (ky, kx)) {
+                            let target = &mut image[(iy * w + ix) * c..][..c];
+                            let source = &row[(ky * kw + kx) * c..][..c];
+                            for (t, &s) in target.iter_mut().zip(source) {
+                                *t += s;
+                            }
                         }
                     }
                 }
@@ -222,10 +193,10 @@ impl Tensor {
     /// 2-D convolution (strictly, cross-correlation, as in every deep
     /// learning library).
     ///
-    /// - `self`: `(batch, in_channels, height, width)`
-    /// - `weights`: `(out_channels, in_channels, kernel_h, kernel_w)`
+    /// - `self`: `(batch, height, width, in_channels)`
+    /// - `weights`: `(kernel_h, kernel_w, in_channels, out_channels)`
     /// - `bias`: `(out_channels)`
-    /// - result: `(batch, out_channels, out_h, out_w)` with
+    /// - result: `(batch, out_h, out_w, out_channels)` with
     ///   `out_h = (height + 2 * padding - kernel_h) / stride + 1`, and the
     ///   same for the width.
     ///
@@ -248,10 +219,10 @@ impl Tensor {
     /// 1-D convolution along a sequence: the kernel slides over time
     /// instead of over an image.
     ///
-    /// - `self`: `(batch, in_channels, length)`
-    /// - `weights`: `(out_channels, in_channels, kernel)`
+    /// - `self`: `(batch, length, in_channels)`
+    /// - `weights`: `(kernel, in_channels, out_channels)`
     /// - `bias`: `(out_channels)`
-    /// - result: `(batch, out_channels, out_length)` with
+    /// - result: `(batch, out_length, out_channels)` with
     ///   `out_length = (length + 2 * padding - kernel) / stride + 1`.
     ///
     /// It is a 2-D convolution on images of height 1 with kernels of
@@ -268,16 +239,16 @@ impl Tensor {
         stride: usize,
         padding: usize,
     ) -> Tensor {
-        let (n, c, len) = dims3("conv1d", &self.shape());
-        let (c_out, c_in, k) = dims3("conv1d weights", &weights.shape());
-        let y = self.reshape(&[n, c, 1, len]).convolve(
-            &weights.reshape(&[c_out, c_in, 1, k]),
+        let (n, len, c) = dims3("conv1d", &self.shape());
+        let (k, c_in, c_out) = dims3("conv1d weights", &weights.shape());
+        let y = self.reshape(&[n, 1, len, c]).convolve(
+            &weights.reshape(&[1, k, c_in, c_out]),
             bias,
             (1, stride),
             (0, padding),
         );
-        let out_len = y.shape()[3];
-        y.reshape(&[n, c_out, out_len])
+        let out_len = y.shape()[2];
+        y.reshape(&[n, out_len, c_out])
     }
 
     /// The convolution behind [`Self::conv2d`] and [`Self::conv1d`], with
@@ -290,8 +261,8 @@ impl Tensor {
         padding: (usize, usize),
     ) -> Tensor {
         let (xv, wv, bv) = (self.value(), weights.value(), bias.value());
-        let (n, c, h, w) = dims4("conv2d", xv.shape());
-        let (c_out, c_in, kh, kw) = dims4("conv2d weights", wv.shape());
+        let (n, h, w, c) = dims4("conv2d", xv.shape());
+        let (kh, kw, c_in, c_out) = dims4("conv2d weights", wv.shape());
         assert_eq!(
             c, c_in,
             "convolution: input has {c} channels, weights expect {c_in}"
@@ -301,35 +272,22 @@ impl Tensor {
             [c_out],
             "convolution: bias must be (out_channels)"
         );
-        let win = Window::new((c, h, w), (kh, kw), stride, padding);
+        let win = Window::new((h, w, c), (kh, kw), stride, padding);
         let (oh, ow) = win.output;
 
         let x = xv.as_standard_layout();
         let cols = im2col(x.as_slice().expect("standard layout"), n, &win);
         drop(x);
-        let w2 = wv.to_shape((c_out, c * kh * kw)).expect("weights reshape");
-        // One matrix product for the whole batch: (c_out, n * positions).
-        let product = w2.dot(&cols);
-        let product = product.as_slice().expect("new arrays are contiguous");
-
-        // Reorder to (n, c_out, oh, ow) and add the bias of every channel.
-        let positions = oh * ow;
-        let bias_values: Vec<Float> = bv.iter().copied().collect();
-        let mut value = ArrayD::zeros(IxDyn(&[n, c_out, oh, ow]));
-        value
-            .as_slice_mut()
-            .expect("new arrays are contiguous")
-            .par_chunks_mut(positions)
-            .enumerate()
-            .for_each(|(map, out)| {
-                let (b, o) = (map / c_out, map % c_out);
-                let source =
-                    &product[o * n * positions + b * positions..][..positions];
-                for (out, &v) in out.iter_mut().zip(source) {
-                    *out = v + bias_values[o];
-                }
-            });
+        let w2 = wv.to_shape((win.patch_len(), c_out)).expect("reshape");
+        // One matrix product for the whole batch: (n * positions, c_out),
+        // already in the output layout.
+        let mut product = cols.dot(&w2);
+        let bias_row = bv.to_shape(c_out).expect("bias is a vector");
+        product += &bias_row;
         drop((xv, wv, bv));
+        let value = product
+            .into_shape_with_order(IxDyn(&[n, oh, ow, c_out]))
+            .expect("same entries");
 
         Tensor::from_op(
             value,
@@ -345,11 +303,11 @@ impl Tensor {
     }
 
     /// Max pooling: every `size x size` window (moved by `size`, so windows
-    /// do not overlap) is replaced by its largest entry. Halves height and
-    /// width for `size = 2`; leftover rows or columns at the edge are
-    /// dropped.
+    /// do not overlap) is replaced by its largest entry, per channel.
+    /// Halves height and width for `size = 2`; leftover rows or columns at
+    /// the edge are dropped.
     ///
-    /// `self` and the result are `(batch, channels, height, width)`.
+    /// `self` and the result are `(batch, height, width, channels)`.
     ///
     /// # Panics
     ///
@@ -362,60 +320,62 @@ impl Tensor {
     /// overlapping) become their largest entry, per channel. A leftover
     /// at the end is dropped.
     ///
-    /// `self` and the result are `(batch, channels, length)`.
+    /// `self` and the result are `(batch, length, channels)`.
     ///
     /// # Panics
     ///
     /// Panics if `self` does not have 3 axes or is shorter than `size`.
     pub fn max_pool1d(&self, size: usize) -> Tensor {
-        let (n, c, len) = dims3("max_pool1d", &self.shape());
-        let y = self.reshape(&[n, c, 1, len]).max_pool((1, size));
-        let out_len = y.shape()[3];
-        y.reshape(&[n, c, out_len])
+        let (n, len, c) = dims3("max_pool1d", &self.shape());
+        let y = self.reshape(&[n, 1, len, c]).max_pool((1, size));
+        let out_len = y.shape()[2];
+        y.reshape(&[n, out_len, c])
     }
 
     /// Max pooling with a `(height, width)` window that moves by its own
     /// size.
     fn max_pool(&self, (sh, sw): (usize, usize)) -> Tensor {
         let xv = self.value();
-        let (n, c, h, w) = dims4("max_pool2d", xv.shape());
-        let win = Window::new((c, h, w), (sh, sw), (sh, sw), (0, 0));
+        let (n, h, w, c) = dims4("max_pool2d", xv.shape());
+        let win = Window::new((h, w, c), (sh, sw), (sh, sw), (0, 0));
         let (oh, ow) = win.output;
-        let x = view4(&xv);
+        let x = xv.as_standard_layout();
+        let x = x.as_slice().expect("standard layout");
 
-        let planes = n * c;
-        let mut value = Array1::zeros(planes * oh * ow);
-        // Position of the winner inside its input plane, for backward.
-        let mut argmax = vec![0u32; planes * oh * ow];
+        let per_sample = oh * ow * c;
+        let mut value = vec![0.0; n * per_sample];
+        // Position of the winner inside its input sample, for backward.
+        let mut argmax = vec![0u32; n * per_sample];
         value
-            .as_slice_mut()
-            .expect("contiguous")
-            .par_chunks_mut(oh * ow)
-            .zip(argmax.par_chunks_mut(oh * ow))
-            .enumerate()
-            .for_each(|(plane, (out, arg))| {
-                let image = x.slice(ndarray::s![plane / c, plane % c, .., ..]);
+            .par_chunks_mut(per_sample)
+            .zip(argmax.par_chunks_mut(per_sample))
+            .zip(x.par_chunks(h * w * c))
+            .for_each(|((out, arg), image)| {
                 for oy in 0..oh {
                     for ox in 0..ow {
-                        let (mut best, mut best_at) = (Float::NEG_INFINITY, 0);
+                        let at = (oy * ow + ox) * c;
+                        let (out, arg) =
+                            (&mut out[at..][..c], &mut arg[at..][..c]);
+                        out.fill(Float::NEG_INFINITY);
                         for ky in 0..sh {
                             for kx in 0..sw {
-                                let (iy, ix) = (oy * sh + ky, ox * sw + kx);
-                                let v = image[(iy, ix)];
-                                if v > best {
-                                    (best, best_at) = (v, iy * w + ix);
+                                let from =
+                                    ((oy * sh + ky) * w + ox * sw + kx) * c;
+                                for ci in 0..c {
+                                    let v = image[from + ci];
+                                    if v > out[ci] {
+                                        out[ci] = v;
+                                        arg[ci] = (from + ci) as u32;
+                                    }
                                 }
                             }
                         }
-                        out[oy * ow + ox] = best;
-                        arg[oy * ow + ox] = best_at as u32;
                     }
                 }
             });
         drop(xv);
 
-        let value = value
-            .into_shape_with_order(IxDyn(&[n, c, oh, ow]))
+        let value = ArrayD::from_shape_vec(IxDyn(&[n, oh, ow, c]), value)
             .expect("same entries");
         Tensor::from_op(
             value,
@@ -424,17 +384,6 @@ impl Tensor {
                 argmax,
             },
         )
-    }
-}
-
-/// `(batch, channels, length)` of a 3-D shape.
-fn dims3(op: &str, shape: &[usize]) -> (usize, usize, usize) {
-    match *shape {
-        [n, c, len] => (n, c, len),
-        _ => panic!(
-            "{op} needs a (batch, channels, length) tensor, got shape \
-             {shape:?}"
-        ),
     }
 }
 
@@ -447,73 +396,55 @@ pub(super) fn conv2d_backward(
     cols: Option<&Array2<Float>>,
     grad: &ArrayD<Float>,
 ) -> Vec<InputGrad> {
-    let (n, c_out, oh, ow) = dims4("conv2d grad", grad.shape());
-    let (c, _, _) = win.input;
-    let (kh, kw) = win.kernel;
-    // The gradient in the layout of the forward product: (c_out, n *
-    // positions).
-    let positions = oh * ow;
-    let grad = grad.as_standard_layout();
-    let grad = grad.as_slice().expect("standard layout");
-    let mut g = Array2::<Float>::zeros((c_out, n * positions));
-    g.as_slice_mut()
-        .expect("new arrays are contiguous")
-        .par_chunks_mut(n * positions)
-        .enumerate()
-        .for_each(|(o, row)| {
-            for b in 0..n {
-                row[b * positions..][..positions].copy_from_slice(
-                    &grad[(b * c_out + o) * positions..][..positions],
-                );
-            }
-        });
+    let (n, oh, ow, c_out) = dims4("conv2d grad", grad.shape());
+    // The gradient in the layout of the forward product:
+    // (n * positions, c_out).
+    let g = grad
+        .to_shape((n * oh * ow, c_out))
+        .expect("same entries")
+        .into_owned();
 
     let mut grads = Vec::new();
     if w.requires_grad() {
         let cols = cols.expect("patches kept for the weight gradient");
-        let dw = transposed_product(&g, cols);
+        let dw = transposed_product(cols, &g);
         grads.push(InputGrad::full(
             w,
-            dw.into_shape_with_order(IxDyn(&[c_out, c, kh, kw]))
+            dw.into_shape_with_order(IxDyn(&w.shape()))
                 .expect("same entries"),
         ));
     }
     if b.requires_grad() {
-        let db: Vec<Float> = g
-            .outer_iter()
-            .into_par_iter()
-            .map(|row| row.sum())
-            .collect();
-        grads.push(InputGrad::full(b, Array1::from(db).into_dyn()));
+        grads.push(InputGrad::full(b, g.sum_axis(Axis(0)).into_dyn()));
     }
     if x.requires_grad() {
         let wv = w.value();
-        let w2 = wv.to_shape((c_out, c * kh * kw)).expect("contiguous");
-        let dcols = w2.t().dot(&g);
+        let w2 = wv.to_shape((win.patch_len(), c_out)).expect("contiguous");
+        let dcols = g.dot(&w2.t());
         grads.push(InputGrad::full(x, col2im(&dcols, n, win)));
     }
     grads
 }
 
-/// `a · bᵀ` for two matrices with the same (long) number of columns.
+/// `aᵀ · b` for two matrices with the same (long) number of rows.
 ///
-/// For the first layer the result is tiny (e.g. 32 x 25) but the shared
+/// For the first layer the result is tiny (e.g. 25 x 32) but the shared
 /// axis is long (batch x positions, e.g. 100,000), and the matrix code
 /// then runs on one core. Splitting the shared axis into one piece per
 /// core and adding the partial products uses them all.
 fn transposed_product(a: &Array2<Float>, b: &Array2<Float>) -> Array2<Float> {
-    let (rows, cols, shared) = (a.nrows(), b.nrows(), a.ncols());
+    let (rows, cols, shared) = (a.ncols(), b.ncols(), a.nrows());
     let pieces = rayon::current_num_threads();
     if rows * cols > 1 << 14 || pieces < 2 || shared < 1 << 14 {
-        return a.dot(&b.t());
+        return a.t().dot(b);
     }
     let piece = shared.div_ceil(pieces);
     (0..pieces)
         .into_par_iter()
         .map(|i| {
             let range =
-                ndarray::s![.., i * piece..((i + 1) * piece).min(shared)];
-            a.slice(range).dot(&b.slice(range).t())
+                ndarray::s![i * piece..((i + 1) * piece).min(shared), ..];
+            a.slice(range).t().dot(&b.slice(range))
         })
         .reduce(|| Array2::zeros((rows, cols)), |sum, part| sum + part)
 }
@@ -529,20 +460,21 @@ pub(super) fn max_pool2d_backward(
         return Vec::new();
     }
     let shape = x.shape();
-    let (_, _, h, w) = dims4("max_pool2d", &shape);
+    let n = shape[0];
     let mut dx = ArrayD::<Float>::zeros(IxDyn(&shape));
-    let per_plane = grad.len() / (dx.len() / (h * w));
+    let per_sample_in = dx.len() / n.max(1);
+    let per_sample_out = grad.len() / n.max(1);
     let g = grad.as_standard_layout();
     let g = g.as_slice().expect("standard layout");
 
     dx.as_slice_mut()
         .expect("contiguous")
-        .par_chunks_mut(h * w)
-        .zip(g.par_chunks(per_plane))
-        .zip(argmax.par_chunks(per_plane))
-        .for_each(|((plane, g), arg)| {
+        .par_chunks_mut(per_sample_in.max(1))
+        .zip(g.par_chunks(per_sample_out.max(1)))
+        .zip(argmax.par_chunks(per_sample_out.max(1)))
+        .for_each(|((image, g), arg)| {
             for (&g, &at) in g.iter().zip(arg) {
-                plane[at as usize] += g;
+                image[at as usize] += g;
             }
         });
     vec![InputGrad::full(x, dx)]

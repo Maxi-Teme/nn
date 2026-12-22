@@ -6,15 +6,14 @@
 extern crate blas_src;
 
 pub mod autograd;
-pub mod conversions;
 pub mod data;
 mod error;
 pub mod format;
 pub mod functions;
-pub mod helpers;
 pub mod language_model;
 mod layer;
 mod loss;
+pub mod manual;
 mod model;
 pub mod modules;
 pub mod optimizer;
@@ -37,9 +36,10 @@ pub type Float = f32;
 #[cfg(feature = "f64")]
 pub type Float = f64;
 
-pub use error::NNError;
+pub use error::Error;
 pub use layer::{
-    Conv1d, Conv2d, Dense, Dropout, Layer, MaxPool1d, MaxPool2d, ReLU, Softmax,
+    Conv1d, Conv2d, Dense, Dropout, Layer, MaxPool1d, MaxPool2d, ReLU, Sigmoid,
+    Softmax, Tanh,
 };
 pub use loss::Loss;
 pub use model::Sequential;

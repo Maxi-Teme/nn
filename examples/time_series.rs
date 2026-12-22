@@ -65,12 +65,12 @@ use ndarray::{Array2, s};
 use ndarray_rand::rand::SeedableRng;
 use ndarray_rand::rand::rngs::StdRng;
 use ndarray_rand::rand_distr::{Distribution, Normal};
-use nn::autograd::{AsMatrix, Tensor, no_grad};
-use nn::data::{batches, select_rows};
-use nn::optimizer::clip_grad_norm;
 use nn::random::set_seed;
 use nn::recurrent::Output;
-use nn::{Float, Layer, Optimizer};
+use nn::{
+    Conv1d, Dense, Float, Gru, Layer, Loss, Lstm, MaxPool1d, Optimizer, ReLU,
+    Sequential,
+};
 
 const LENGTH: usize = 4000;
 /// Values the model sees.
@@ -243,27 +243,34 @@ fn run(
 ) -> Result<Run, Box<dyn std::error::Error>> {
     set_seed(seed);
     let mut model = spec.build();
-    let params = model.params().iter().map(Tensor::len).sum();
+    model
+        .set_loss(Loss::MeanSquaredError)
+        .set_optimizer(Optimizer::adam(settings.learning_rate))
+        .set_max_grad_norm(Some(1.0));
+    let params = model.n_params();
 
     let start = Instant::now();
-    let (epochs, best_epoch) = train(&mut model, data, settings);
+    let (epochs, best_epoch) = train(&mut model, data, settings)?;
     let seconds = start.elapsed().as_secs_f64();
 
-    let test_rmse = rmse(&model.predict(&data.test.x), &data.test.y);
+    let test_rmse = rmse(&model.predict(&data.test.x)?, &data.test.y);
     let mut predict_seconds = f64::INFINITY;
     for _ in 0..3 {
         let start = Instant::now();
-        model.predict(&data.test.x);
+        model.predict(&data.test.x)?;
         predict_seconds = predict_seconds.min(start.elapsed().as_secs_f64());
     }
 
-    nn::format::save(&model.layers, path)?;
+    // Saved without Adam's memory: the file holds what predicting needs.
+    model.optimizer_mut().reset();
+    model.save(path)?;
     let file_bytes = std::fs::metadata(path)?.len();
     // The saved model gives the same answers.
-    let reloaded = Model {
-        layers: nn::format::load(path)?,
-    };
-    assert_eq!(reloaded.predict(&data.test.x), model.predict(&data.test.x));
+    let reloaded = Sequential::load(path)?;
+    assert_eq!(
+        reloaded.predict(&data.test.x)?,
+        model.predict(&data.test.x)?
+    );
 
     Ok(Run {
         test_rmse,
@@ -345,44 +352,40 @@ impl ModelSpec {
         self.name.replace(':', "-")
     }
 
-    fn build(&self) -> Model {
-        let mut layers = Vec::new();
-        // Input columns of the next layer.
-        let mut width = WINDOW;
-        // Dense layers of `sizes`, each followed by ReLU.
-        fn dense_stack(
-            layers: &mut Vec<Layer>,
-            width: &mut usize,
-            sizes: &[usize],
-        ) {
-            for &size in sizes {
-                layers.push(Layer::new_dense(*width, size));
-                layers.push(Layer::new_relu());
-                *width = size;
+    fn build(&self) -> Sequential {
+        let mut model = Sequential::new();
+        // Columns coming out of the layers so far.
+        let width = |model: &Sequential| {
+            if model.layers().is_empty() {
+                WINDOW
+            } else {
+                model.output_width(WINDOW).expect("the layers fit")
             }
-        }
+        };
+        // Dense layers of `sizes`, each followed by ReLU.
+        let dense_stack = |model: &mut Sequential, sizes: &[usize]| {
+            for &size in sizes {
+                let n_inputs = width(model);
+                model.add(Dense::new(n_inputs, size)).add(ReLU);
+            }
+        };
         match &self.kind {
             Kind::Linear => {}
-            Kind::Mlp(sizes) => dense_stack(&mut layers, &mut width, sizes),
+            Kind::Mlp(sizes) => dense_stack(&mut model, sizes),
             Kind::Cnn { channels, dense } => {
                 // One channel in: the series itself.
                 let mut previous = 1;
                 for &c in channels {
-                    layers.push(Layer::new_conv1d(
-                        previous,
-                        c,
-                        KERNEL,
-                        1,
-                        KERNEL / 2,
-                    ));
-                    layers.push(Layer::new_relu());
-                    layers.push(Layer::new_max_pool1d(c, 2));
+                    model
+                        .add(
+                            Conv1d::new(previous, c, KERNEL)
+                                .with_padding(KERNEL / 2),
+                        )
+                        .add(ReLU)
+                        .add(MaxPool1d::new(c, 2));
                     previous = c;
                 }
-                width = layers
-                    .iter()
-                    .fold(WINDOW, |width, layer| layer.n_outputs(width));
-                dense_stack(&mut layers, &mut width, dense);
+                dense_stack(&mut model, dense);
             }
             Kind::Gru(sizes) | Kind::Lstm(sizes) => {
                 let mut features = 1;
@@ -392,20 +395,21 @@ impl ModelSpec {
                     } else {
                         Output::Sequence
                     };
-                    layers.push(match self.kind {
+                    let layer: Layer = match self.kind {
                         Kind::Gru(_) => {
-                            Layer::new_gru(features, hidden, output)
+                            Gru::new(features, hidden, output).into()
                         }
-                        _ => Layer::new_lstm(features, hidden, output),
-                    });
+                        _ => Lstm::new(features, hidden, output).into(),
+                    };
+                    model.add(layer);
                     features = hidden;
                 }
-                width = features;
             }
         }
         // The output: a number, so no activation.
-        layers.push(Layer::new_dense(width, 1));
-        Model { layers }
+        let n_inputs = width(&model);
+        model.add(Dense::new(n_inputs, 1));
+        model
     }
 }
 
@@ -482,46 +486,15 @@ fn windows(series: &[Float], targets: Range<usize>) -> Samples {
     }
 }
 
-/// A stack of layers that predicts one number per sample.
-#[derive(Clone)]
-struct Model {
-    layers: Vec<Layer>,
-}
-
-impl Model {
-    fn forward(&self, x: &Tensor) -> Tensor {
-        self.layers
-            .iter()
-            .fold(x.clone(), |x, layer| layer.forward(&x, true))
-    }
-
-    fn predict(&self, x: &Array2<Float>) -> Array2<Float> {
-        no_grad(|| {
-            let x = Tensor::new(x.clone());
-            let y = self
-                .layers
-                .iter()
-                .fold(x, |x, layer| layer.forward(&x, false));
-            y.value().matrix().to_owned()
-        })
-    }
-
-    fn params(&self) -> Vec<Tensor> {
-        self.layers.iter().flat_map(Layer::params).collect()
-    }
-}
-
 /// Trains until the validation error stops improving, and keeps the
 /// weights of the best epoch (early stopping). Returns the number of
 /// epochs run and the best one.
 fn train(
-    model: &mut Model,
+    model: &mut Sequential,
     data: &Data,
     settings: &Settings,
-) -> (usize, usize) {
+) -> Result<(usize, usize), nn::Error> {
     let (train, validation) = (&data.train, &data.validation);
-    let params = model.params();
-    let mut optimizer = Optimizer::adam(settings.learning_rate);
     let mut best = model.clone();
     let mut best_error = Float::INFINITY;
     let mut best_epoch = 0;
@@ -531,19 +504,9 @@ fn train(
     {
         epoch += 1;
         // Shuffling *within* the training part is fine and helps.
-        for batch in batches(train.x.nrows(), BATCH_SIZE, true) {
-            let x = Tensor::new(select_rows(&train.x, &batch));
-            let y = Tensor::new(select_rows(&train.y, &batch));
-            let loss = model.forward(&x).mse(&y);
-            for param in &params {
-                param.zero_grad();
-            }
-            loss.backward();
-            clip_grad_norm(&params, 1.0);
-            optimizer.step(&params);
-        }
+        model.train_epoch(&train.x, &train.y, BATCH_SIZE)?;
 
-        let error = rmse(&model.predict(&validation.x), &validation.y);
+        let error = rmse(&model.predict(&validation.x)?, &validation.y);
         if error < best_error {
             best = model.clone();
             best_error = error;
@@ -551,7 +514,7 @@ fn train(
         }
     }
     *model = best;
-    (epoch, best_epoch)
+    Ok((epoch, best_epoch))
 }
 
 /// Root mean squared error: the typical size of a miss.

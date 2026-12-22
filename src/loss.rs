@@ -6,49 +6,67 @@ use ndarray::Array2;
 use serde::{Deserialize, Serialize};
 
 use crate::autograd::{Tensor, no_grad};
-use crate::functions::accuracy;
 
 /// Keeps probabilities away from 0 and 1 so that `ln` stays finite.
 const PROBABILITY_EPSILON: Float = 1e-7;
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+/// What a [`Sequential`](crate::Sequential) model minimizes.
+///
+/// The cross-entropy losses are for classification and take one-hot
+/// target rows ([`one_hot`](crate::data::one_hot)), or any probability
+/// distributions. The others are for predicting numbers (regression) and
+/// take targets of the same shape as the output.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize, Serialize)]
 pub enum Loss {
+    /// Softmax and cross-entropy in one, for models whose last layer
+    /// outputs raw scores (logits): no [`Softmax`](crate::Softmax) layer
+    /// at the end. Faster and numerically stabler than a softmax layer
+    /// followed by [`Loss::CrossEntropy`]. The default.
+    #[default]
+    SoftmaxCrossEntropy,
     /// Cross-entropy of probabilities, for models that end in a
     /// [`Softmax`](crate::Softmax) layer.
-    #[default]
-    CategoricalCrossEntropy,
-    /// Softmax and cross-entropy in one, for models that output raw scores
-    /// (logits). Faster and numerically stabler than a softmax layer
-    /// followed by [`Loss::CategoricalCrossEntropy`].
-    SoftmaxAndCategoricalCrossEntropy,
+    CrossEntropy,
+    /// Mean squared error, `mean (prediction - target)^2`. See
+    /// [`Tensor::mse`].
+    MeanSquaredError,
+    /// Squared error for small errors and absolute error beyond `delta`,
+    /// so a few wild targets do not dominate. See [`Tensor::huber`].
+    Huber { delta: Float },
 }
 
 impl Loss {
-    pub fn new_cce() -> Self {
-        Self::CategoricalCrossEntropy
-    }
-
-    pub fn new_scce() -> Self {
-        Self::SoftmaxAndCategoricalCrossEntropy
-    }
-
     /// Mean loss over the batch, as a 1x1 tensor that can be
     /// [backpropagated](Tensor::backward).
     ///
-    /// `targets` are one-hot rows (or any probability distributions).
-    /// Cross-entropy is `-sum_i t_i ln p_i` per row: only the log
-    /// probability of the true class counts.
+    /// Cross-entropy is `-sum_i t_i ln p_i` per row: with one-hot targets
+    /// only the log probability of the true class counts.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shapes of `predictions` and `targets` differ.
     pub fn forward(&self, predictions: &Tensor, targets: &Tensor) -> Tensor {
-        let n = predictions.shape2().0 as Float;
-        let log_probabilities = match self {
-            Self::CategoricalCrossEntropy => predictions
-                .clamp(PROBABILITY_EPSILON, 1.0 - PROBABILITY_EPSILON)
-                .ln(),
-            Self::SoftmaxAndCategoricalCrossEntropy => {
-                predictions.log_softmax()
-            }
+        assert_eq!(
+            predictions.shape(),
+            targets.shape(),
+            "loss: predictions and targets differ in shape"
+        );
+        let cross_entropy = |log_probabilities: Tensor| {
+            let n = predictions.shape2().0 as Float;
+            log_probabilities.mul(targets).sum().scale(-1.0 / n)
         };
-        log_probabilities.mul(targets).sum().scale(-1.0 / n)
+        match *self {
+            Self::SoftmaxCrossEntropy => {
+                cross_entropy(predictions.log_softmax())
+            }
+            Self::CrossEntropy => cross_entropy(
+                predictions
+                    .clamp(PROBABILITY_EPSILON, 1.0 - PROBABILITY_EPSILON)
+                    .ln(),
+            ),
+            Self::MeanSquaredError => predictions.mse(targets),
+            Self::Huber { delta } => predictions.huber(targets, delta),
+        }
     }
 
     /// Mean loss as a number, without recording a graph.
@@ -64,16 +82,5 @@ impl Loss {
             )
             .item()
         })
-    }
-
-    /// Fraction of rows whose highest score is the target class. Softmax
-    /// does not change which entry is highest, so this works for
-    /// probabilities and logits alike.
-    pub fn accuracy(
-        &self,
-        predictions: &Array2<Float>,
-        targets: &Array2<Float>,
-    ) -> Float {
-        accuracy(predictions, targets)
     }
 }

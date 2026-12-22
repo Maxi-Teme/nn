@@ -31,7 +31,7 @@ use nn::language_model::{TransformerLm, TransformerLmConfig, sample_batch};
 use nn::optimizer::clip_grad_norm;
 use nn::schedule::Schedule;
 use nn::text::{Bpe, CharVocab, load_corpus};
-use nn::{NNError, Optimizer};
+use nn::{Error, Optimizer};
 use serde::{Deserialize, Serialize};
 
 /// Characters or BPE tokens.
@@ -80,14 +80,14 @@ struct CheckpointRef<'a> {
     steps_done: usize,
 }
 
-fn save(path: &str, checkpoint: &CheckpointRef) -> Result<(), NNError> {
+fn save(path: &str, checkpoint: &CheckpointRef) -> Result<(), Error> {
     if let Some(dir) = std::path::Path::new(path).parent() {
         std::fs::create_dir_all(dir)?;
     }
     nn::format::save(checkpoint, path)
 }
 
-fn main() -> Result<(), NNError> {
+fn main() -> Result<(), Error> {
     let mut args = common::Args::parse();
     let dim = args.get("dim", 64);
     let n_layers = args.get("layers", 2);
@@ -177,8 +177,8 @@ fn main() -> Result<(), NNError> {
     let warmup = (steps / 20).clamp(1, 200).min(steps.max(1));
     let schedule =
         Schedule::warmup_cosine(peak_lr, warmup, steps.max(1), peak_lr / 30.0);
-    let mut optimizer = Optimizer::adam_w(schedule.at(0), 0.01);
-    let mut rng = ndarray_rand::rand::rng();
+    let mut optimizer = Optimizer::adamw(schedule.at(0), 0.01);
+    let mut rng = nn::random::fork();
     let start = Instant::now();
 
     for step in 0..=steps {

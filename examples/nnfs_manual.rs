@@ -1,12 +1,17 @@
+//! The network of `nnfs` without autograd: every gradient is written by
+//! hand with the formulas of `nn::manual`, as in the book *Neural Networks
+//! from Scratch*.
+//!
+//! cargo run --release --example nnfs_manual
+
 use ndarray::{Array2, Axis};
 use ndarray_rand::RandomExt;
 use ndarray_rand::rand_distr::Uniform;
+
 use nn::Float;
-use nn::conversions::one_hot_encode;
-use nn::functions::{
-    accuracy, cce_mean, relu, relu_grad, softmax, softmax_and_cce_grad,
-};
-use nn::helpers;
+use nn::data::{one_hot, spiral};
+use nn::functions::accuracy;
+use nn::manual::{cce_mean, relu, relu_grad, softmax, softmax_and_cce_grad};
 
 fn main() {
     let n_epochs = 10000;
@@ -34,8 +39,8 @@ fn main() {
     );
     let mut biases_out = Array2::<Float>::zeros((1, n_outputs));
 
-    let (x, y) = helpers::spiral_data(100, 3);
-    let y = one_hot_encode(y).expect("spiral labels are class indices");
+    let (x, labels) = spiral(100, n_outputs);
+    let y = one_hot(&labels, n_outputs).expect("labels below n_outputs");
 
     for e in 1..n_epochs + 1 {
         let z_1 = x.dot(&weights_1) + &biases_1;

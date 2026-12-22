@@ -6,28 +6,28 @@
 //! spiral data, in shuffled mini-batches of 32, for the same number of
 //! steps. Only the optimizer differs.
 
-use nn::conversions::one_hot_encode;
-use nn::helpers::spiral_data;
+use nn::data::{one_hot, spiral};
+use nn::random::set_seed;
 use nn::schedule::Schedule;
-use nn::{Layer, Loss, NNError, Optimizer, Sequential};
+use nn::{Dense, Error, Optimizer, ReLU, Sequential};
 
 const EPOCHS: usize = 300;
 const BATCH_SIZE: usize = 32;
 
-fn main() -> Result<(), NNError> {
-    let (x, labels) = spiral_data(100, 3);
-    let y = one_hot_encode(labels)?;
+fn main() -> Result<(), Error> {
+    set_seed(0);
+    let (x, labels) = spiral(100, 3);
+    let y = one_hot(&labels, 3)?;
     let steps_per_epoch = x.nrows().div_ceil(BATCH_SIZE);
     let total_steps = EPOCHS * steps_per_epoch;
 
     let mut initial = Sequential::new();
     initial
-        .add_layer(Layer::new_dense(2, 64))
-        .add_layer(Layer::new_relu())
-        .add_layer(Layer::new_dense(64, 64))
-        .add_layer(Layer::new_relu())
-        .add_layer(Layer::new_dense(64, 3));
-    initial.set_loss_fn(Loss::new_scce());
+        .add(Dense::new(2, 64))
+        .add(ReLU)
+        .add(Dense::new(64, 64))
+        .add(ReLU)
+        .add(Dense::new(64, 3));
 
     let runs = [
         ("SGD lr 0.1", Optimizer::sgd(0.1), None),
@@ -62,12 +62,13 @@ fn main() -> Result<(), NNError> {
         let mut row = format!("{name:<22}");
         for epoch in 1..=EPOCHS {
             if let Some(schedule) = &schedule {
-                // The schedule is per step; fit_epoch takes many steps, so
-                // set the rate for the middle of this epoch.
+                // The schedule is per step; train_epoch takes many steps,
+                // so set the rate for the middle of this epoch.
                 model
+                    .optimizer_mut()
                     .set_learning_rate(schedule.at(step + steps_per_epoch / 2));
             }
-            model.fit_epoch(&x, &y, BATCH_SIZE)?;
+            model.train_epoch(&x, &y, BATCH_SIZE)?;
             step += steps_per_epoch;
 
             if [30, 100, 300].contains(&epoch) {

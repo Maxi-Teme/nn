@@ -16,7 +16,7 @@ mod common;
 use nn::Float;
 use std::time::Instant;
 
-use nn::NNError;
+use nn::Error;
 use nn::text::{Bpe, load_corpus};
 use nn::word2vec::{Word2Vec, Word2VecConfig};
 
@@ -24,7 +24,7 @@ use nn::word2vec::{Word2Vec, Word2VecConfig};
 /// the learned vocabulary are skipped.
 const QUERIES: &str = "geometry,triangle,space,number,theorem,probability,force,light,three,Newton";
 
-fn main() -> Result<(), NNError> {
+fn main() -> Result<(), Error> {
     let mut args = common::Args::parse();
     // Bytes plus merges. 4000 makes most common words one token.
     let vocab_size = args.get("vocab", 4000);

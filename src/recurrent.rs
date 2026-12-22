@@ -48,7 +48,8 @@ pub enum Output {
 }
 
 impl Output {
-    fn n_outputs(self, steps: usize, hidden: usize) -> usize {
+    /// Output columns for `steps` steps.
+    pub(crate) fn width(self, steps: usize, hidden: usize) -> usize {
         match self {
             Self::Last => hidden,
             Self::Sequence => steps * hidden,
@@ -171,12 +172,6 @@ impl Gru {
     pub fn hidden(&self) -> usize {
         self.state_weights.shape2().0
     }
-
-    /// Output columns for rows of `n_inputs = steps * features`.
-    pub fn n_outputs(&self, n_inputs: usize) -> usize {
-        self.output
-            .n_outputs(n_inputs / self.features(), self.hidden())
-    }
 }
 
 /// A copy with its own parameters (cloning a [`Tensor`] would share them).
@@ -286,12 +281,6 @@ impl Lstm {
     /// Size of the state (and of the cell).
     pub fn hidden(&self) -> usize {
         self.state_weights.shape2().0
-    }
-
-    /// Output columns for rows of `n_inputs = steps * features`.
-    pub fn n_outputs(&self, n_inputs: usize) -> usize {
-        self.output
-            .n_outputs(n_inputs / self.features(), self.hidden())
     }
 }
 

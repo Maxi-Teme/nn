@@ -129,19 +129,19 @@ impl MultiHeadAttention {
             let mut heads = Vec::with_capacity(self.n_heads);
             for head in 0..self.n_heads {
                 let cols = head * head_dim..(head + 1) * head_dim;
-                let q = q.slice(positions.clone(), cols.clone());
-                let k = k.slice(positions.clone(), cols.clone());
-                let v = v.slice(positions.clone(), cols);
+                let q = q.narrow(0, positions.clone()).narrow(1, cols.clone());
+                let k = k.narrow(0, positions.clone()).narrow(1, cols.clone());
+                let v = v.narrow(0, positions.clone()).narrow(1, cols);
 
                 // seq_len x seq_len: row i holds how much i attends to j.
                 let weights =
                     q.matmul(&k.t()).scale(scale).add(&mask).softmax();
                 heads.push(weights.matmul(&v)); // seq_len x head_dim
             }
-            sequences.push(Tensor::concat_cols(&heads));
+            sequences.push(Tensor::concat(&heads, 1));
         }
 
-        self.output.forward(&Tensor::concat_rows(&sequences))
+        self.output.forward(&Tensor::concat(&sequences, 0))
     }
 
     pub fn params(&self) -> Vec<Tensor> {

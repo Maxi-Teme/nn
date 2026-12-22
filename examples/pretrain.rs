@@ -60,7 +60,7 @@ use nn::language_model::{
 use nn::optimizer::clip_grad_norm;
 use nn::schedule::Schedule;
 use nn::text::{Bpe, TokenFile};
-use nn::{NNError, Optimizer};
+use nn::{Error, Optimizer};
 use serde::{Deserialize, Serialize};
 
 const CONTEXT: usize = 256;
@@ -123,7 +123,7 @@ struct Summary {
     hours: f64,
 }
 
-fn main() -> Result<(), NNError> {
+fn main() -> Result<(), Error> {
     let mut args = common::Args::parse();
     let preset_name: String = args.get("preset", "1m".to_owned());
     let data: String =
@@ -198,7 +198,7 @@ fn main() -> Result<(), NNError> {
         writeln!(log, "step,tokens,train_loss,val_loss,learning_rate,hours")?;
         File::create(out.join("samples.txt"))?;
         Checkpoint {
-            optimizer: Optimizer::adam_w(0.0, 0.01),
+            optimizer: Optimizer::adamw(0.0, 0.01),
             run,
             model,
             step: 0,
@@ -261,7 +261,7 @@ fn main() -> Result<(), NNError> {
         run.total_steps,
         run.peak_lr / 10.0,
     );
-    let mut rng = ndarray_rand::rand::rng();
+    let mut rng = nn::random::fork();
     let prompt_ids = bpe.encode(&prompt);
     let session_start = Instant::now();
     let mut last_save = Instant::now();
@@ -423,7 +423,7 @@ struct CheckpointRef<'a> {
 fn save_checkpoint(
     path: &Path,
     checkpoint: &CheckpointRef,
-) -> Result<(), NNError> {
+) -> Result<(), Error> {
     nn::format::save(checkpoint, path)
 }
 
@@ -437,7 +437,7 @@ fn decode(bpe: &Bpe, end_of_text: usize, ids: &[usize]) -> String {
 
 /// Drops the log rows from `first_step` on: they were written after the
 /// checkpoint and are about to be written again.
-fn truncate_log(path: &Path, first_step: usize) -> Result<(), NNError> {
+fn truncate_log(path: &Path, first_step: usize) -> Result<(), Error> {
     let log = std::fs::read_to_string(path)?;
     let kept: Vec<&str> = log
         .lines()

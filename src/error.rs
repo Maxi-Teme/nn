@@ -1,11 +1,17 @@
-use crate::Float;
 use std::fmt;
 
 /// Everything that can go wrong in this crate.
+///
+/// Functions that read files or check data coming from outside the
+/// program (a model's inputs and labels, a saved model) return this.
+/// Mistakes in the calling code, such as multiplying matrices of
+/// mismatched shapes or building a layer with a pooling window of 0,
+/// panic instead, as in `ndarray`; each such function says so under
+/// "Panics".
 #[derive(Debug)]
-pub enum NNError {
-    /// Reading or writing a model file failed.
-    FileSystem(std::io::Error),
+pub enum Error {
+    /// Reading or writing a file failed.
+    Io(std::io::Error),
     /// A model file could not be written or read: wrong format, another
     /// type, or a build with different number width.
     Format { path: String, message: String },
@@ -19,18 +25,20 @@ pub enum NNError {
     },
     /// An input or label contained NaN or an infinity.
     NonFinite { what: &'static str },
-    /// A class label was negative, fractional or not finite.
-    InvalidLabel { index: usize, value: Float },
-    /// A one-hot encoded row had no non-zero entry.
-    EmptyOneHotRow { index: usize },
+    /// A class label was not below the number of classes.
+    LabelOutOfRange {
+        index: usize,
+        label: usize,
+        classes: usize,
+    },
     /// A batch size of zero was requested.
     ZeroBatchSize,
 }
 
-impl fmt::Display for NNError {
+impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::FileSystem(e) => write!(f, "file system error: {e}"),
+            Self::Io(e) => write!(f, "file system error: {e}"),
             Self::Format { path, message } => {
                 write!(f, "cannot use model file {path}: {message}")
             }
@@ -43,29 +51,31 @@ impl fmt::Display for NNError {
             Self::NonFinite { what } => {
                 write!(f, "{what} contain NaN or infinite values")
             }
-            Self::InvalidLabel { index, value } => write!(
+            Self::LabelOutOfRange {
+                index,
+                label,
+                classes,
+            } => write!(
                 f,
-                "label {value} at index {index} is not a non-negative integer"
+                "label {label} at index {index} is not below the number of \
+                 classes, {classes}"
             ),
-            Self::EmptyOneHotRow { index } => {
-                write!(f, "one-hot row {index} has no non-zero entry")
-            }
             Self::ZeroBatchSize => write!(f, "batch size must be at least 1"),
         }
     }
 }
 
-impl std::error::Error for NNError {
+impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::FileSystem(e) => Some(e),
+            Self::Io(e) => Some(e),
             _ => None,
         }
     }
 }
 
-impl From<std::io::Error> for NNError {
+impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
-        Self::FileSystem(e)
+        Self::Io(e)
     }
 }

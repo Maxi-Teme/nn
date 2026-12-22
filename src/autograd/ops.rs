@@ -132,7 +132,7 @@ pub(crate) enum Op {
     },
     MaxPool2d {
         x: Tensor,
-        /// Position of every output's winner within its input plane.
+        /// Position of every output's winner within its input sample.
         argmax: Vec<u32>,
     },
 }
@@ -383,10 +383,7 @@ impl Op {
                 for (i, &axis) in axes.iter().enumerate() {
                     inverse[axis] = i;
                 }
-                grad.view()
-                    .permuted_axes(inverse)
-                    .as_standard_layout()
-                    .into_owned()
+                permuted(grad.view(), &inverse)
             }),
             // The same entries in the same order: reshape back.
             Self::Reshape(x) => push(x, &|| {
@@ -570,6 +567,56 @@ fn swap_last(mut a: ArrayViewD<'_, Float>) -> ArrayViewD<'_, Float> {
 
 /// [`swap_last`], copied. A matrix keeps the transposed memory order
 /// (a plain copy); more axes are stored row-major again.
+/// `a` with its axes reordered (axis `i` of the result is axis `axes[i]`
+/// of `a`), copied into standard layout.
+///
+/// The common reorders of the layers, such as `(batch, height, width,
+/// channels)` to `(batch, channels, height, width)`, keep the first axis
+/// and move a block of axes past the others: per sample, that is the
+/// transpose of a matrix. Those run as cache-friendly blocked transposes
+/// on all cores; a plain strided copy is several times slower. Other
+/// orders fall back to the strided copy.
+fn permuted(a: ArrayViewD<'_, Float>, axes: &[usize]) -> ArrayD<Float> {
+    let shape = a.shape().to_vec();
+    let m = shape.len();
+    // Per sample: the remaining axes are rotated by `k`.
+    let rotation = (1..m.saturating_sub(1)).find(|&k| {
+        axes[0] == 0 && (1..m).all(|i| axes[i] == 1 + (i - 1 + k) % (m - 1))
+    });
+    let (Some(k), Some(a_slice)) = (rotation, a.as_slice()) else {
+        return a
+            .permuted_axes(axes.to_vec())
+            .as_standard_layout()
+            .into_owned();
+    };
+    // Sample `b` is a (rows x cols) matrix, transposed into (cols x rows).
+    let rows: usize = shape[1..1 + k].iter().product();
+    let cols: usize = shape[1 + k..].iter().product();
+    let out_shape: Vec<usize> = axes.iter().map(|&i| shape[i]).collect();
+    let mut out = ArrayD::zeros(IxDyn(&out_shape));
+    let per_sample = rows * cols;
+    if per_sample == 0 {
+        return out;
+    }
+    const BLOCK: usize = 32;
+    out.as_slice_mut()
+        .expect("new arrays are contiguous")
+        .par_chunks_mut(per_sample)
+        .zip(a_slice.par_chunks(per_sample))
+        .for_each(|(dst, src)| {
+            for r0 in (0..rows).step_by(BLOCK) {
+                for c0 in (0..cols).step_by(BLOCK) {
+                    for r in r0..(r0 + BLOCK).min(rows) {
+                        for c in c0..(c0 + BLOCK).min(cols) {
+                            dst[c * rows + r] = src[r * cols + c];
+                        }
+                    }
+                }
+            }
+        });
+    out
+}
+
 fn swap_last_owned(a: ArrayViewD<'_, Float>) -> ArrayD<Float> {
     let swapped = swap_last(a);
     if swapped.ndim() == 2 {
@@ -825,12 +872,7 @@ impl Tensor {
                 ),
             "permute: {axes:?} is not an order of the {ndim} axes"
         );
-        let value = self
-            .value()
-            .view()
-            .permuted_axes(axes.to_vec())
-            .as_standard_layout()
-            .into_owned();
+        let value = permuted(self.value().view(), axes);
         Tensor::from_op(
             value,
             Op::Permute {
@@ -944,24 +986,6 @@ impl Tensor {
         self.sum_axis(axis).scale(1.0 / len as Float)
     }
 
-    /// Sum of every row: `(n x m) -> (n x 1)`. With more axes, the sum
-    /// along the last one.
-    pub fn sum_rows(&self) -> Tensor {
-        self.sum_axis(self.ndim() - 1)
-    }
-
-    /// Mean of every row: `(n x m) -> (n x 1)`. With more axes, the mean
-    /// along the last one.
-    pub fn mean_rows(&self) -> Tensor {
-        self.mean_axis(self.ndim() - 1)
-    }
-
-    /// Sum of every column: `(n x m) -> (1 x m)`. With more axes, the sum
-    /// along the first one.
-    pub fn sum_cols(&self) -> Tensor {
-        self.sum_axis(0)
-    }
-
     /// Softmax of every row: `e^x_i / sum_j e^x_j`. Rows become
     /// probability distributions. With more axes, along the last one.
     pub fn softmax(&self) -> Tensor {
@@ -1016,16 +1040,6 @@ impl Tensor {
         )
     }
 
-    /// The block `rows x cols` of a matrix.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `self` is not a matrix or a range is out of bounds.
-    pub fn slice(&self, rows: Range<usize>, cols: Range<usize>) -> Tensor {
-        assert_eq!(self.ndim(), 2, "slice: use narrow() for other shapes");
-        self.slice_ranges(vec![rows, cols])
-    }
-
     /// The entries `range` along `axis`, everything along the other axes.
     ///
     /// # Panics
@@ -1069,18 +1083,6 @@ impl Tensor {
         )
     }
 
-    /// Rows `rows` of `self`, all columns. With more axes, entries `rows`
-    /// along the first one.
-    pub fn slice_rows(&self, rows: Range<usize>) -> Tensor {
-        self.narrow(0, rows)
-    }
-
-    /// Columns `cols` of a matrix, all rows.
-    pub fn slice_cols(&self, cols: Range<usize>) -> Tensor {
-        assert_eq!(self.ndim(), 2, "slice_cols: use narrow() for other shapes");
-        self.narrow(1, cols)
-    }
-
     /// Joins tensors along `axis`. All other axes must have the same
     /// lengths.
     ///
@@ -1103,26 +1105,6 @@ impl Tensor {
                 axis,
             },
         )
-    }
-
-    /// Stacks tensors with the same number of columns on top of each other
-    /// ([`concat`](Self::concat) along axis 0).
-    ///
-    /// # Panics
-    ///
-    /// Panics if `parts` is empty or the column counts differ.
-    pub fn concat_rows(parts: &[Tensor]) -> Tensor {
-        Self::concat(parts, 0)
-    }
-
-    /// Puts tensors with the same number of rows side by side
-    /// ([`concat`](Self::concat) along axis 1).
-    ///
-    /// # Panics
-    ///
-    /// Panics if `parts` is empty or the row counts differ.
-    pub fn concat_cols(parts: &[Tensor]) -> Tensor {
-        Self::concat(parts, 1)
     }
 
     /// Mean cross-entropy of `self` as logits (one row per sample) against

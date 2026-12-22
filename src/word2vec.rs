@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::autograd::{AsMatrix, Tensor};
 use crate::modules::Embedding;
-use crate::{NNError, Optimizer};
+use crate::{Error, Optimizer};
 
 /// Training settings. The defaults suit a corpus of a few MB.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,12 +125,12 @@ impl Word2Vec {
             .center
             .forward(centers)
             .mul(&self.context.forward(contexts))
-            .sum_rows();
+            .sum_axis(1);
         let negative = self
             .center
             .forward(&repeated)
             .mul(&self.context.forward(negatives))
-            .sum_rows();
+            .sum_axis(1);
 
         let log_likelihood = positive
             .log_sigmoid()
@@ -150,7 +150,7 @@ impl Word2Vec {
         let model = Self::new(vocab_size, config.dim);
         let params = model.params();
         let mut optimizer = Optimizer::adam(config.learning_rate);
-        let mut rng = ndarray_rand::rand::rng();
+        let mut rng = crate::random::fork();
 
         let mut counts = vec![0usize; vocab_size];
         for &token in tokens {
@@ -227,12 +227,12 @@ impl Word2Vec {
     }
 
     /// Writes the model in nn's binary format ([`crate::format`]).
-    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), NNError> {
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), Error> {
         crate::format::save(self, path)
     }
 
     /// Reads a file written by `save`.
-    pub fn load(path: impl AsRef<Path>) -> Result<Self, NNError> {
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
         crate::format::load(path)
     }
 }

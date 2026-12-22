@@ -28,7 +28,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use nn::NNError;
+use nn::Error;
 use nn::text::{Bpe, TokenWriter};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -53,7 +53,7 @@ struct Meta {
     bytes_per_token: f64,
 }
 
-fn main() -> Result<(), NNError> {
+fn main() -> Result<(), Error> {
     let mut args = common::Args::parse();
     let vocab = args.get("vocab", 4096usize);
     let sample_mb = args.get("sample-mb", 20.0f64);
@@ -126,8 +126,8 @@ fn main() -> Result<(), NNError> {
 /// Calls `f` with blocks of up to `DOCS_PER_BLOCK` documents of `path`.
 fn for_each_block(
     path: &Path,
-    mut f: impl FnMut(Vec<String>) -> Result<(), NNError>,
-) -> Result<(), NNError> {
+    mut f: impl FnMut(Vec<String>) -> Result<(), Error>,
+) -> Result<(), Error> {
     let reader = BufReader::with_capacity(1 << 22, File::open(path)?);
     let mut block = Vec::with_capacity(DOCS_PER_BLOCK);
     let mut doc = String::new();
@@ -156,7 +156,7 @@ fn for_each_block(
 
 /// About `mb` megabytes of whole documents, spread evenly over the file
 /// (every n-th document), so every source is represented.
-fn sample_documents(path: &Path, mb: f64) -> Result<String, NNError> {
+fn sample_documents(path: &Path, mb: f64) -> Result<String, Error> {
     let file_bytes = std::fs::metadata(path)?.len() as f64;
     let every = (file_bytes / (mb * 1e6)).ceil().max(1.0) as usize;
     let mut sample = String::new();
@@ -181,7 +181,7 @@ fn encode_file(
     text_path: &Path,
     bin_path: &Path,
     end_of_text: usize,
-) -> Result<(usize, usize, usize), NNError> {
+) -> Result<(usize, usize, usize), Error> {
     let start = Instant::now();
     let total_bytes = std::fs::metadata(text_path)?.len() as f64;
     let mut writer = TokenWriter::create(bin_path)?;

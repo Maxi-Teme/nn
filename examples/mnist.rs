@@ -45,14 +45,16 @@ use std::time::{Duration, Instant};
 
 use common::Args;
 use ndarray::{Array1, Array2, s};
-use nn::conversions::one_hot_encode;
-use nn::data::{batches, select_rows};
+use nn::data::{batches, one_hot, select_rows};
 use nn::random::set_seed;
 use nn::schedule::Schedule;
-use nn::{Float, Layer, Loss, Optimizer, Sequential};
+use nn::{
+    Conv2d, Dense, Dropout, Float, Loss, MaxPool2d, Optimizer, ReLU, Sequential,
+};
 use serde::{Deserialize, Serialize};
 
-const IMAGE: (usize, usize, usize) = (1, 28, 28);
+/// `(height, width, channels)`.
+const IMAGE: (usize, usize, usize) = (28, 28, 1);
 const CLASSES: usize = 10;
 /// Mean and standard deviation of the MNIST training pixels (in 0..1).
 const PIXEL_MEAN: Float = 0.1307;
@@ -100,7 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ""
         }
     );
-    let y_train = one_hot(&train.1)?;
+    let y_train = one_hot(train.1.as_slice().expect("contiguous"), CLASSES)?;
     std::fs::create_dir_all(&out_dir)?;
 
     for &seed in &seeds {
@@ -155,8 +157,8 @@ fn run(
 ) -> Result<RunResult, Box<dyn std::error::Error>> {
     set_seed(settings.seed);
     let mut model = spec.build(settings.dropout);
-    let params: usize = model.params().iter().map(|p| p.len()).sum();
-    println!("{} parameters", params);
+    let params = model.n_params();
+    println!("{params} parameters");
 
     let n = x_train.nrows();
     let steps_per_epoch = n.div_ceil(settings.batch_size);
@@ -173,7 +175,7 @@ fn run(
         settings.learning_rate / 100.0,
     );
     model
-        .set_loss_fn(Loss::new_scce())
+        .set_loss(Loss::SoftmaxCrossEntropy)
         .set_optimizer(Optimizer::adam(schedule.at(0)));
     debug_assert_eq!(labels_train.len(), n);
 
@@ -185,8 +187,8 @@ fn run(
             let start = Instant::now();
             let x = select_rows(x_train, &batch);
             let y = select_rows(y_train, &batch);
-            model.set_learning_rate(schedule.at(step));
-            loss_sum += wide(model.fit(&x, &y)?);
+            model.optimizer_mut().set_learning_rate(schedule.at(step));
+            loss_sum += wide(model.train_step(&x, &y)?);
             train_time += start.elapsed();
             step += 1;
             loss_count += 1;
@@ -228,7 +230,7 @@ fn run(
     // The saved file holds the weights only: optimizer state (Adam keeps
     // two more numbers per weight) is not part of the model's size.
     let mut weights_only = model.clone();
-    weights_only.set_optimizer(Optimizer::sgd(0.0));
+    weights_only.optimizer_mut().reset();
     let model_path = PathBuf::from(format!(
         "data/models/mnist-{}-seed{}.nn",
         spec.file_name(),
@@ -268,7 +270,7 @@ fn run(
 fn evaluate(
     model: &Sequential,
     (x, labels): &Dataset,
-) -> Result<(f64, f64), nn::NNError> {
+) -> Result<(f64, f64), nn::Error> {
     let (mut correct, mut loss) = (0usize, 0.0f64);
     for start in (0..x.nrows()).step_by(EVAL_CHUNK) {
         let end = (start + EVAL_CHUNK).min(x.nrows());
@@ -424,28 +426,22 @@ impl ModelSpec {
             Self::Cnn { channels, hidden } => {
                 let mut shape = IMAGE;
                 for &c in channels {
-                    let conv = nn::Conv2d::new(shape, c, 5, 1, 2);
-                    let pool = nn::MaxPool2d::new(conv.output_shape(), 2);
+                    let conv = Conv2d::new(shape, c, 5).with_padding(2);
+                    let pool = MaxPool2d::new(conv.output_shape(), 2);
                     shape = pool.output_shape();
-                    model
-                        .add_layer(Layer::Conv2d(conv))
-                        .add_layer(Layer::new_relu())
-                        .add_layer(Layer::MaxPool2d(pool));
+                    model.add(conv).add(ReLU).add(pool);
                 }
                 (hidden, shape.0 * shape.1 * shape.2)
             }
         };
-        let percent = (dropout * 100.0).round() as u32;
         for &size in mlp_hidden {
-            model
-                .add_layer(Layer::new_dense(width, size))
-                .add_layer(Layer::new_relu());
-            if percent > 0 {
-                model.add_layer(Layer::new_dropout(size, percent, 100));
+            model.add(Dense::new(width, size)).add(ReLU);
+            if dropout > 0.0 {
+                model.add(Dropout::new(dropout));
             }
             width = size;
         }
-        model.add_layer(Layer::new_dense(width, CLASSES));
+        model.add(Dense::new(width, CLASSES));
         model
     }
 }
@@ -457,7 +453,7 @@ fn load_mnist(
     train_limit: usize,
     test_limit: usize,
 ) -> Result<(Dataset, Dataset), Box<dyn std::error::Error>> {
-    let pixels = IMAGE.1 * IMAGE.2;
+    let pixels = IMAGE.0 * IMAGE.1 * IMAGE.2;
     let load = |images: &str,
                 labels: &str,
                 limit: usize|
@@ -515,17 +511,6 @@ fn idx_path(
         dir.display()
     )
     .into())
-}
-
-fn one_hot(labels: &Array1<usize>) -> Result<Array2<Float>, nn::NNError> {
-    let mut y = one_hot_encode(labels.mapv(|l| l as Float))?;
-    // Every class must have a column, even if a small slice misses one.
-    if y.ncols() < CLASSES {
-        let mut full = Array2::zeros((y.nrows(), CLASSES));
-        full.slice_mut(s![.., ..y.ncols()]).assign(&y);
-        y = full;
-    }
-    Ok(y)
 }
 
 fn parse_list<T: std::str::FromStr>(text: &str) -> Vec<T>
