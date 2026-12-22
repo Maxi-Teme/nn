@@ -58,6 +58,12 @@ attention written as `(batch, heads, time, head_dim)` (see
 
 Example: `cargo run --example autograd_basics`.
 
+Convolutions came next: `Tensor::conv2d` (im2col plus one matrix product,
+with a hand-written backward rule), `Tensor::max_pool2d`, the `Conv2d`
+and `MaxPool2d` layers for `Sequential`, and a seeded MNIST benchmark
+(`examples/mnist.rs`) that compares MLPs and CNNs on accuracy, training
+time, time to a target accuracy, and model size.
+
 ### 2. Optimizers and training loop ✅
 
 Adam and AdamW, SGD with momentum (`src/optimizer.rs`), mini-batch

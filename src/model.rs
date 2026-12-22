@@ -55,37 +55,39 @@ impl Sequential {
     }
 
     /// Runs one forward and backward pass over all of `inputs` and updates
-    /// the parameters once.
+    /// the parameters once. Returns the loss before the update.
     pub fn fit(
         &mut self,
         inputs: &Array2<Float>,
         labels: &Array2<Float>,
-    ) -> Result<(), NNError> {
+    ) -> Result<Float, NNError> {
         self.check_labels(inputs, labels)?;
-        self.fit_unchecked(inputs.clone(), labels);
-        Ok(())
+        Ok(self.fit_unchecked(inputs.clone(), labels))
     }
 
     /// Trains for one epoch: shuffles the samples and calls [`Self::fit`] on
     /// consecutive batches of `batch_size` (the last batch may be smaller).
+    /// Returns the mean training loss over the epoch's batches.
     pub fn fit_epoch(
         &mut self,
         inputs: &Array2<Float>,
         labels: &Array2<Float>,
         batch_size: usize,
-    ) -> Result<(), NNError> {
+    ) -> Result<Float, NNError> {
         if batch_size == 0 {
             return Err(NNError::ZeroBatchSize);
         }
         self.check_labels(inputs, labels)?;
 
+        let mut total = 0.0;
         for batch in batches(inputs.nrows(), batch_size, true) {
             let x_batch = select_rows(inputs, &batch);
             let y_batch = select_rows(labels, &batch);
-            self.fit_unchecked(x_batch, &y_batch);
+            total +=
+                self.fit_unchecked(x_batch, &y_batch) * batch.len() as Float;
         }
 
-        Ok(())
+        Ok(total / inputs.nrows().max(1) as Float)
     }
 
     pub fn predict(
@@ -128,13 +130,23 @@ impl Sequential {
         Ok(serde_json::to_writer(writer, self)?)
     }
 
+    /// The layers, in order.
+    pub fn layers(&self) -> &[Layer] {
+        &self.layers
+    }
+
     /// All trainable tensors of all layers, in layer order.
     pub fn params(&self) -> Vec<Tensor> {
         self.layers.iter().flat_map(Layer::params).collect()
     }
 
     /// One training step: forward pass, loss, backward pass, update.
-    fn fit_unchecked(&mut self, inputs: Array2<Float>, labels: &Array2<Float>) {
+    /// Returns the loss.
+    fn fit_unchecked(
+        &mut self,
+        inputs: Array2<Float>,
+        labels: &Array2<Float>,
+    ) -> Float {
         // Forward: build the graph from the inputs to the loss.
         let mut output = Tensor::new(inputs);
         for layer in &self.layers {
@@ -151,6 +163,7 @@ impl Sequential {
 
         // Update: the optimizer moves every parameter against its gradient.
         self.optimizer.step(&params);
+        loss.item()
     }
 
     fn predict_unchecked(&self, inputs: Array2<Float>) -> Array2<Float> {

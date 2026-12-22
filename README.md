@@ -30,8 +30,12 @@ cargo run --release --features accelerate --example benchmark   # macOS
   checking against finite differences.
 - `Sequential` model with `fit` (one full-batch step) and `fit_epoch`
   (shuffled mini-batches)
-- Layers: `Dense`, `ReLU`, `Softmax`, `Dropout` (inverted dropout), all
-  forward-only: autograd derives their gradients
+- Layers: `Dense`, `Conv2d`, `MaxPool2d`, `ReLU`, `Softmax`, `Dropout`
+  (inverted dropout), all forward-only: autograd derives their gradients.
+  `Tensor::conv2d` and `Tensor::max_pool2d` work on `(batch, channels,
+  height, width)` images; convolution runs as one matrix product (im2col)
+- Seedable randomness (`random::set_seed`): the same seed gives the same
+  initial weights, batch order and dropout masks
 - Losses: categorical cross-entropy, and softmax combined with
   categorical cross-entropy (`Loss::new_scce`, faster and more stable);
   for predicting numbers, squared error and Huber loss (`Tensor::mse`,
@@ -118,12 +122,34 @@ cargo run --release --example pretrain     # see "Pretraining on physics and ele
 cargo run --release --example time_series  # forecast a series of numbers
 cargo run --release --example nnfs         # spiral data with Sequential
 cargo run --release --example nnfs_manual  # same network, gradients by hand
-cargo run --release --example mnist        # needs the data below
+cargo run --release --example mnist        # MNIST benchmark, see below
 ```
 
-The `mnist` example expects the four uncompressed MNIST files
-(`train-images.idx3-ubyte`, `train-labels.idx1-ubyte`,
-`t10k-images.idx3-ubyte`, `t10k-labels.idx1-ubyte`) in `data/mnist/`.
+### MNIST benchmark: MLP vs CNN
+
+`scripts/download_mnist.sh` puts the four MNIST files (11 MB download) in
+`data/mnist/`. The `mnist` example trains a model on the 60,000 training
+digits, seeded, and records test accuracy against training time a few
+times per epoch, the final test accuracy (last epoch, not the best),
+parameter count, saved file size and inference speed. Results go to
+`data/results/mnist/`, and `--compare` prints one table over all runs,
+including how long each model took to first reach 98%, 98.5%, 99% and
+99.2%.
+
+```sh
+sh scripts/download_mnist.sh
+cargo run --release --features accelerate --example mnist -- --model mlp
+cargo run --release --features accelerate --example mnist -- --model cnn-small
+cargo run --release --features accelerate --example mnist -- --model cnn
+cargo run --release --example mnist -- --compare data/results/mnist
+```
+
+Models: `mlp` (784-800-10), `cnn-small` (two 5x5 conv + pool blocks with
+8 and 16 channels, 11k parameters), `cnn` (32 and 64 channels and a
+128-unit dense layer, 455k parameters), or any size written out, such as
+`mlp:1024x1024` or `cnn:16,32`. Each runs with seeds 1, 2 and 3 by default
+(`--seeds`); `--epochs`, `--lr`, `--batch` and `--dropout` change the
+training, and `--train-limit 5000` makes a quick test run.
 
 The corpus examples take a text file or a folder of `.txt` files. Without
 one, they download seven public-domain maths books from Project Gutenberg

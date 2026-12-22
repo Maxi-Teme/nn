@@ -28,7 +28,7 @@ use ndarray::{
 use rayon::prelude::*;
 
 use super::matrix::{AsMatrix, rows_of, unflatten};
-use super::{Tensor, fused};
+use super::{Tensor, conv, fused};
 
 /// How a tensor was computed. Holds handles to the inputs, which keeps
 /// them alive as long as the result is.
@@ -120,6 +120,21 @@ pub(crate) enum Op {
         /// The softmax weights of every (sequence, head) block.
         weights: Vec<ndarray::Array2<Float>>,
     },
+
+    // Images, see `conv.rs`.
+    Conv2d {
+        x: Tensor,
+        w: Tensor,
+        b: Tensor,
+        win: conv::Window,
+        /// The input patches (`im2col`), if the weights need a gradient.
+        cols: Option<ndarray::Array2<Float>>,
+    },
+    MaxPool2d {
+        x: Tensor,
+        /// Position of every output's winner within its input plane.
+        argmax: Vec<u32>,
+    },
 }
 
 impl Op {
@@ -155,6 +170,8 @@ impl Op {
             Self::Linear { .. } => "linear",
             Self::LayerNorm { .. } => "layer_norm",
             Self::Attention { .. } => "attention",
+            Self::Conv2d { .. } => "conv2d",
+            Self::MaxPool2d { .. } => "max_pool2d",
         }
     }
 
@@ -190,6 +207,8 @@ impl Op {
             Self::Linear { x, w, b } => vec![x, w, b],
             Self::LayerNorm { x, gamma, beta, .. } => vec![x, gamma, beta],
             Self::Attention { q, k, v, .. } => vec![q, k, v],
+            Self::Conv2d { x, w, b, .. } => vec![x, w, b],
+            Self::MaxPool2d { x, .. } => vec![x],
         }
     }
 
@@ -254,6 +273,19 @@ impl Op {
                     weights,
                     &grad.matrix(),
                 );
+            }
+            Self::Conv2d { x, w, b, win, cols } => {
+                return conv::conv2d_backward(
+                    x,
+                    w,
+                    b,
+                    win,
+                    cols.as_ref(),
+                    grad,
+                );
+            }
+            Self::MaxPool2d { x, argmax } => {
+                return conv::max_pool2d_backward(x, argmax, grad);
             }
             _ => {}
         }
@@ -441,7 +473,9 @@ impl Op {
             Self::Slice { .. }
             | Self::Linear { .. }
             | Self::LayerNorm { .. }
-            | Self::Attention { .. } => unreachable!(),
+            | Self::Attention { .. }
+            | Self::Conv2d { .. }
+            | Self::MaxPool2d { .. } => unreachable!(),
             // Concatenation is the reverse: cut the gradient into the pieces
             // that came from each part.
             Self::Concat { parts, axis } => {

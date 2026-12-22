@@ -22,10 +22,13 @@ impl Embedding {
     /// Entries drawn from a normal distribution with standard deviation
     /// `std`.
     pub fn new(vocab_size: usize, dim: usize, std: Float) -> Self {
-        let table = Array2::random(
-            (vocab_size, dim),
-            Normal::new(0.0, std).expect("finite std"),
-        );
+        let table = crate::random::with_rng(|rng| {
+            Array2::random_using(
+                (vocab_size, dim),
+                Normal::new(0.0, std).expect("finite std"),
+                rng,
+            )
+        });
         Self {
             table: Tensor::param(table),
         }

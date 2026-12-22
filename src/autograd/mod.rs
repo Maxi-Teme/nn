@@ -44,10 +44,13 @@
 //!   is where the calculus lives.
 //! - `fused.rs`: whole layers (dense, layer norm, attention) as single
 //!   operations with hand-written backward rules, for speed.
+//! - `conv.rs`: 2-D convolution and max pooling on `(batch, channels,
+//!   height, width)` images, also with hand-written backward rules.
 //! - `losses.rs`: squared error and Huber loss for regression.
 //! - [`check_gradients`] (in `gradcheck.rs`): compares autograd against
 //!   finite differences, the standard way to test a backward formula.
 
+mod conv;
 mod fused;
 mod gradcheck;
 mod losses;

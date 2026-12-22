@@ -29,7 +29,9 @@ pub struct Batches {
     position: usize,
 }
 
-/// Batches of the indices `0..n_samples`, in random order if `shuffle`.
+/// Batches of the indices `0..n_samples`, in random order if `shuffle`
+/// (drawn from [`crate::random`], so [`set_seed`](crate::random::set_seed)
+/// fixes the order).
 ///
 /// # Panics
 ///
@@ -38,7 +40,7 @@ pub fn batches(n_samples: usize, batch_size: usize, shuffle: bool) -> Batches {
     assert!(batch_size > 0, "batch size must be at least 1");
     let mut indices: Vec<usize> = (0..n_samples).collect();
     if shuffle {
-        indices.shuffle(&mut ndarray_rand::rand::rng());
+        crate::random::with_rng(|rng| indices.shuffle(rng));
     }
     Batches {
         indices,
