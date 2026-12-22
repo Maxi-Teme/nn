@@ -117,19 +117,6 @@ backward rules (`src/autograd/fused.rs`), and multi-core execution with
 rayon. On a 4-core x86 machine a training step got 3 to 4 times faster
 (`cargo run --release --example benchmark`).
 
-### Side branch: ranking coins ✅ (first version)
-
-The same machinery on numbers instead of text (`src/market/`): candles of
-many perpetual futures on one clock, features without look-ahead, ridge
-regression as baseline, a small network with Huber loss and early
-stopping, walk-forward testing, and a backtest with trading costs and
-funding. The open question is whether anything it finds survives costs.
-Next refinements: more history and coins, longer horizons, a sequence
-model over the raw candles, DEX order-book data for the final check.
-
-Example: `cargo run --release --example market` (after
-`uv run scripts/download_market_data.py`).
-
 ### Generative branch: a small GPT
 
 A decoder-only transformer (step 4 scaled up) pretrained on general public

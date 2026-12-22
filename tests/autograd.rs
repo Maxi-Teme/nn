@@ -343,3 +343,21 @@ fn cross_entropy_is_stable_for_large_logits() {
     assert!(logits.cross_entropy(&[0]).item().abs() < TINY);
     assert!((logits.cross_entropy(&[1]).item() - 2000.0).abs() < TINY);
 }
+
+// ------------------------------------------------------------- losses
+
+#[test]
+fn regression_losses_match_their_formulas_and_gradients() {
+    let predictions = Tensor::param(array![[0.3], [-0.5], [2.0], [-3.0]]);
+    let targets = Tensor::new(Array2::zeros((4, 1)));
+
+    // (0.09 + 0.25 + 4 + 9) / 4
+    let mse = predictions.mse(&targets).item();
+    assert!((mse - 3.335).abs() < TINY, "mse {mse}");
+    // (0.045 + 0.125 + 1.5 + 2.5) / 4
+    let huber = predictions.huber(&targets, 1.0).item();
+    assert!((huber - 1.0425).abs() < TINY, "huber {huber}");
+
+    check(&[predictions.clone()], || predictions.mse(&targets));
+    check(&[predictions.clone()], || predictions.huber(&targets, 1.0));
+}

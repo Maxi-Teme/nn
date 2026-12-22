@@ -26,8 +26,8 @@ impl Tensor {
     ///
     /// The gradient with respect to the prediction is `e` cut off at
     /// `±delta`: beyond `delta` an error pulls with constant force however
-    /// large it is. That keeps single extreme targets, such as a price
-    /// jump, from dominating a step.
+    /// large it is. That keeps single extreme targets, such as a faulty
+    /// sensor reading, from dominating a step.
     ///
     /// Both cases are `c * e - c^2 / 2` with `c = clamp(e, -delta, delta)`
     /// held constant, which is how it is computed here.
