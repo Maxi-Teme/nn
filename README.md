@@ -61,9 +61,7 @@ cargo run --release --features accelerate --example benchmark   # macOS
   question answering
 - Save and load models, tokenizers and checkpoints in a compact binary
   format (`nn::format`: a short header, then the values encoded with
-  [postcard](https://docs.rs/postcard), about 4 bytes per parameter).
-  Files saved as JSON by older versions convert with
-  `cargo run --release --example convert_json -- <kind> <file.json>`
+  [postcard](https://docs.rs/postcard), about 4 bytes per parameter)
 - Helpers: one-hot encoding, spiral test data
 
 ## Example

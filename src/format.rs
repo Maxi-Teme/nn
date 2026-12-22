@@ -74,8 +74,8 @@ pub fn load<T: DeserializeOwned>(path: impl AsRef<Path>) -> Result<T, NNError> {
 
     if bytes.len() < HEADER_LEN || &bytes[..MAGIC.len()] != MAGIC {
         let hint = if bytes.trim_ascii_start().starts_with(b"{") {
-            "it looks like JSON, the format of older versions of nn; \
-             convert it with the convert_json example or retrain"
+            "it looks like JSON, the format of older versions of nn, which \
+             this version no longer reads"
         } else {
             "it is not an nn model file"
         };
