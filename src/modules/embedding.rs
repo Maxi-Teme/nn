@@ -41,11 +41,11 @@ impl Embedding {
     }
 
     pub fn vocab_size(&self) -> usize {
-        self.table.shape().0
+        self.table.shape2().0
     }
 
     pub fn dim(&self) -> usize {
-        self.table.shape().1
+        self.table.shape2().1
     }
 }
 

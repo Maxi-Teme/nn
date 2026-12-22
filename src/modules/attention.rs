@@ -105,7 +105,7 @@ impl MultiHeadAttention {
         lengths: &[usize],
         causal: bool,
     ) -> Tensor {
-        let (rows, dim) = x.shape();
+        let (rows, dim) = x.shape2();
         assert_eq!(
             lengths.iter().sum::<usize>(),
             rows,

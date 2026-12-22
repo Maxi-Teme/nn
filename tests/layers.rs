@@ -3,7 +3,9 @@ mod common;
 use common::{TINY, assert_close, random};
 use ndarray::Array2;
 use nn::Float;
-use nn::autograd::{GRADIENT_TOLERANCE, Tensor, check_gradients, no_grad};
+use nn::autograd::{
+    AsMatrix, GRADIENT_TOLERANCE, Tensor, check_gradients, no_grad,
+};
 use nn::functions::{relu_grad, softmax_grad};
 use nn::{Layer, Optimizer};
 
@@ -38,7 +40,7 @@ fn input_grad(
         .mul(&Tensor::new(upstream.clone()))
         .sum()
         .backward();
-    x.grad().expect("x has a gradient").clone()
+    x.grad().expect("x has a gradient").matrix().to_owned()
 }
 
 // ---------------------------------------------------------------- Dense
@@ -47,7 +49,7 @@ fn input_grad(
 fn dense_output_shape() {
     let layer = Layer::new_dense(3, 5);
     let y = layer.forward(&Tensor::new(random(7, 3, -1.0, 1.0)), false);
-    assert_eq!(y.shape(), (7, 5));
+    assert_eq!(y.shape2(), (7, 5));
 }
 
 #[test]
@@ -58,7 +60,7 @@ fn dense_gradients_match_numeric() {
 #[test]
 fn dense_has_weights_and_biases() {
     let layer = Layer::new_dense(3, 4);
-    let shapes: Vec<_> = layer.params().iter().map(Tensor::shape).collect();
+    let shapes: Vec<_> = layer.params().iter().map(Tensor::shape2).collect();
     assert_eq!(shapes, [(3, 4), (1, 4)]);
 }
 
@@ -151,5 +153,5 @@ fn dropout_is_identity_when_not_training() {
     let layer = Layer::new_dropout(50, 1, 2);
     let x = random(3, 50, -1.0, 1.0);
     let out = no_grad(|| layer.forward(&Tensor::new(x.clone()), false));
-    assert_eq!(*out.value(), x);
+    assert_eq!(out.value().matrix(), x);
 }

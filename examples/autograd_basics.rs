@@ -39,12 +39,12 @@ fn by_hand_vs_autograd() {
     println!("   f          = {:.6}", f.item());
     println!(
         "   df/dx      = {:.6} (by hand: {:.6})",
-        x.grad().unwrap()[(0, 0)],
+        x.grad().unwrap()[[0, 0]],
         2.0 * x0 * y0
     );
     println!(
         "   df/dy      = {:.6} (by hand: {:.6})\n",
-        y.grad().unwrap()[(0, 0)],
+        y.grad().unwrap()[[0, 0]],
         x0 * x0 + s * (1.0 - s)
     );
 }

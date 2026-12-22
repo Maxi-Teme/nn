@@ -31,7 +31,7 @@ use ndarray::Array1;
 use ndarray_rand::rand::Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::autograd::{Tensor, no_grad};
+use crate::autograd::{AsMatrix, Tensor, no_grad};
 use crate::modules::{Embedding, LayerNorm, TransformerBlock};
 use crate::{Dense, NNError};
 
@@ -85,10 +85,7 @@ impl TransformerLm {
 
     /// Total number of learned numbers.
     pub fn n_params(&self) -> usize {
-        self.params()
-            .iter()
-            .map(|p| p.shape().0 * p.shape().1)
-            .sum()
+        self.params().iter().map(|p| p.len()).sum()
     }
 
     /// Logits for every position of every sequence: row `b * T + t` scores
@@ -157,7 +154,11 @@ impl TransformerLm {
                     tokens.len().saturating_sub(self.config.context_len);
                 let context = tokens[start..].to_vec();
                 let logits = self.forward(&[context]);
-                let last = logits.value().row(logits.shape().0 - 1).to_owned();
+                let last = logits
+                    .value()
+                    .matrix()
+                    .row(logits.shape2().0 - 1)
+                    .to_owned();
                 tokens.push(sample(&last, temperature, rng));
             }
         });

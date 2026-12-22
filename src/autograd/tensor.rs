@@ -6,13 +6,18 @@ use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
 
-use ndarray::Array2;
+use ndarray::{Array, Array2, ArrayD, Dimension, IxDyn};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::ops::Op;
 
-/// A matrix that remembers how it was computed, so gradients can flow back
-/// through it.
+/// An n-dimensional array that remembers how it was computed, so gradients
+/// can flow back through it.
+///
+/// The value is an `ndarray::ArrayD`: any number of axes. Most models in
+/// nn work on matrices (2 axes, one row per sample or position), and every
+/// constructor accepts an `Array2` (or any other fixed-dimension array)
+/// and stores it with dynamic dimensions.
 ///
 /// A `Tensor` is a cheap handle (a reference-counted pointer) to a node of
 /// the computation graph. Cloning it does **not** copy the data: both
@@ -35,10 +40,10 @@ pub struct Tensor(Rc<Node>);
 struct Node {
     /// The forward value. In a `RefCell` so an optimizer can change a
     /// parameter in place while layers keep handles to it.
-    value: RefCell<Array2<Float>>,
+    value: RefCell<ArrayD<Float>>,
     /// `d loss / d value`, filled in by the backward pass. Same shape as
     /// `value`.
-    grad: RefCell<Option<Array2<Float>>>,
+    grad: RefCell<Option<ArrayD<Float>>>,
     /// The operation that produced this node, holding handles to its inputs.
     /// [`Op::Leaf`] for parameters and constants.
     op: Op,
@@ -83,22 +88,22 @@ pub fn is_grad_enabled() -> bool {
 
 impl Tensor {
     /// A constant: a leaf that never gets a gradient.
-    pub fn new(value: Array2<Float>) -> Self {
-        Self::leaf(value, false)
+    pub fn new<D: Dimension>(value: Array<Float, D>) -> Self {
+        Self::leaf(value.into_dyn(), false)
     }
 
     /// A parameter: a leaf whose gradient is computed by
     /// [`backward`](Self::backward).
-    pub fn param(value: Array2<Float>) -> Self {
-        Self::leaf(value, true)
+    pub fn param<D: Dimension>(value: Array<Float, D>) -> Self {
+        Self::leaf(value.into_dyn(), true)
     }
 
-    /// A 1x1 constant.
+    /// A 1x1 constant. It broadcasts against any shape.
     pub fn scalar(value: Float) -> Self {
         Self::new(Array2::from_elem((1, 1), value))
     }
 
-    fn leaf(value: Array2<Float>, requires_grad: bool) -> Self {
+    fn leaf(value: ArrayD<Float>, requires_grad: bool) -> Self {
         Self(Rc::new(Node {
             value: RefCell::new(value),
             grad: RefCell::new(None),
@@ -113,7 +118,11 @@ impl Tensor {
     /// gradient can flow through it: some input requires a gradient and we
     /// are not inside [`no_grad`]. Otherwise the result is a plain constant
     /// and the inputs can be freed.
-    pub(super) fn from_op(value: Array2<Float>, op: Op) -> Self {
+    pub(super) fn from_op<D: Dimension>(
+        value: Array<Float, D>,
+        op: Op,
+    ) -> Self {
+        let value = value.into_dyn();
         let requires_grad = is_grad_enabled()
             && op.inputs().iter().any(|input| input.requires_grad());
         let op = if requires_grad { op } else { Op::Leaf };
@@ -142,7 +151,7 @@ impl Tensor {
     ///
     /// Panics if the value is currently borrowed mutably via
     /// [`value_mut`](Self::value_mut).
-    pub fn value(&self) -> Ref<'_, Array2<Float>> {
+    pub fn value(&self) -> Ref<'_, ArrayD<Float>> {
         self.0.value.borrow()
     }
 
@@ -150,31 +159,63 @@ impl Tensor {
     ///
     /// Changing the value of a tensor that is part of a recorded graph makes
     /// that graph's gradients wrong, so only do this between training steps.
-    pub fn value_mut(&self) -> RefMut<'_, Array2<Float>> {
+    pub fn value_mut(&self) -> RefMut<'_, ArrayD<Float>> {
         self.0.value.borrow_mut()
     }
 
-    /// `(rows, columns)`.
-    pub fn shape(&self) -> (usize, usize) {
-        self.value().dim()
+    /// The length of every axis, e.g. `[rows, columns]` for a matrix.
+    pub fn shape(&self) -> Vec<usize> {
+        self.value().shape().to_vec()
     }
 
-    /// The single entry of a 1x1 tensor, such as a loss.
+    /// Number of axes: 2 for a matrix.
+    pub fn ndim(&self) -> usize {
+        self.value().ndim()
+    }
+
+    /// Number of entries: the product of the shape.
+    pub fn len(&self) -> usize {
+        self.value().len()
+    }
+
+    /// True if some axis has length 0.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// `(rows, columns)` of a matrix.
     ///
     /// # Panics
     ///
-    /// Panics if the tensor is not 1x1.
+    /// Panics if the tensor does not have exactly 2 axes.
+    pub fn shape2(&self) -> (usize, usize) {
+        match *self.value().shape() {
+            [rows, cols] => (rows, cols),
+            ref other => panic!("expected a matrix, got shape {other:?}"),
+        }
+    }
+
+    /// The single entry of a tensor with one entry (1x1), such as a loss.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the tensor has more or fewer than one entry.
     pub fn item(&self) -> Float {
         let value = self.value();
-        assert_eq!(value.dim(), (1, 1), "item() needs a 1x1 tensor");
-        value[(0, 0)]
+        assert_eq!(
+            value.len(),
+            1,
+            "item() needs a tensor with one entry, got shape {:?}",
+            value.shape()
+        );
+        *value.iter().next().expect("one entry")
     }
 
     /// The gradient from the last [`backward`](Self::backward), if any.
     ///
     /// Only leaves keep their gradient. Intermediate results drop theirs
     /// during the backward pass to save memory.
-    pub fn grad(&self) -> Option<Ref<'_, Array2<Float>>> {
+    pub fn grad(&self) -> Option<Ref<'_, ArrayD<Float>>> {
         Ref::filter_map(self.0.grad.borrow(), Option::as_ref).ok()
     }
 
@@ -213,21 +254,21 @@ impl Tensor {
     /// Computes `d self / d leaf` for every leaf that requires a gradient
     /// and adds it to that leaf's [`grad`](Self::grad).
     ///
-    /// `self` must be a 1x1 tensor, typically a loss.
+    /// `self` must have a single entry (1x1), typically a loss.
     ///
     /// # Panics
     ///
-    /// Panics if `self` is not 1x1 or does not require a gradient (nothing
-    /// it was computed from is a parameter, or it was built in
-    /// [`no_grad`]).
+    /// Panics if `self` has more than one entry or does not require a
+    /// gradient (nothing it was computed from is a parameter, or it was
+    /// built in [`no_grad`]).
     pub fn backward(&self) {
         assert_eq!(
-            self.shape(),
-            (1, 1),
-            "backward() needs a 1x1 tensor such as a loss; use \
+            self.len(),
+            1,
+            "backward() needs a single number such as a loss; use \
              backward_with() for other shapes"
         );
-        self.backward_with(Array2::ones((1, 1)));
+        self.backward_with(ArrayD::ones(self.shape()));
     }
 
     /// Like [`backward`](Self::backward), for a tensor of any shape:
@@ -237,8 +278,9 @@ impl Tensor {
     ///
     /// Panics if `seed` does not have the shape of `self`, or if `self` does
     /// not require a gradient.
-    pub fn backward_with(&self, seed: Array2<Float>) {
-        assert_eq!(seed.dim(), self.shape(), "seed must match the shape");
+    pub fn backward_with<D: Dimension>(&self, seed: Array<Float, D>) {
+        let seed = seed.into_dyn();
+        assert_eq!(seed.shape(), self.shape(), "seed must match the shape");
         assert!(
             self.requires_grad(),
             "backward() on a tensor that does not require a gradient: no \
@@ -275,11 +317,9 @@ impl Tensor {
             for update in tensor.0.op.backward(&grad, &value) {
                 match update.region {
                     None => update.input.accumulate_grad(update.grad),
-                    Some((rows, cols)) => update.input.accumulate_grad_region(
-                        rows,
-                        cols,
-                        &update.grad,
-                    ),
+                    Some(ranges) => update
+                        .input
+                        .accumulate_grad_region(&ranges, &update.grad),
                 }
             }
         }
@@ -288,8 +328,8 @@ impl Tensor {
     /// Adds `grad` to this tensor's gradient. A tensor used twice (as in
     /// `x * x`) receives a contribution from each use, and the sum is its
     /// gradient: that is the multivariable chain rule.
-    fn accumulate_grad(&self, grad: Array2<Float>) {
-        debug_assert_eq!(grad.dim(), self.shape(), "gradient shape mismatch");
+    fn accumulate_grad(&self, grad: ArrayD<Float>) {
+        debug_assert_eq!(grad.shape(), self.shape(), "gradient shape mismatch");
         let mut slot = self.0.grad.borrow_mut();
         match slot.as_mut() {
             Some(existing) => *existing += &grad,
@@ -297,17 +337,19 @@ impl Tensor {
         }
     }
 
-    /// Adds `grad` to the block `rows x cols` of this tensor's gradient.
+    /// Adds `grad` to the block of this tensor's gradient that `ranges`
+    /// (one per axis) cut out.
     fn accumulate_grad_region(
         &self,
-        rows: std::ops::Range<usize>,
-        cols: std::ops::Range<usize>,
-        grad: &Array2<Float>,
+        ranges: &[std::ops::Range<usize>],
+        grad: &ArrayD<Float>,
     ) {
-        let shape = self.shape();
+        let shape = IxDyn(&self.shape());
         let mut slot = self.0.grad.borrow_mut();
-        let full = slot.get_or_insert_with(|| Array2::zeros(shape));
-        let mut block = full.slice_mut(ndarray::s![rows, cols]);
+        let full = slot.get_or_insert_with(|| ArrayD::zeros(shape));
+        let mut block = full.slice_each_axis_mut(|axis| {
+            ndarray::Slice::from(ranges[axis.axis.index()].clone())
+        });
         block += grad;
     }
 
@@ -380,7 +422,9 @@ impl fmt::Debug for Tensor {
     }
 }
 
-/// A tensor is saved as its value only.
+/// A tensor is saved as its value only. The format (`{"v": 1, "dim":
+/// [...], "data": [...]}`) is the same for any number of axes, so files
+/// written when tensors were always matrices still load.
 impl Serialize for Tensor {
     fn serialize<S: Serializer>(
         &self,
@@ -396,6 +440,6 @@ impl<'de> Deserialize<'de> for Tensor {
     fn deserialize<D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Self, D::Error> {
-        Array2::deserialize(deserializer).map(Tensor::param)
+        ArrayD::deserialize(deserializer).map(Tensor::param)
     }
 }

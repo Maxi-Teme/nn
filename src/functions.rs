@@ -13,7 +13,10 @@ pub fn relu_grad(
     dvalues * finputs.map(|i| if *i <= 0.0 { 0.0 } else { 1.0 })
 }
 
-pub fn softmax(inputs: &Array2<Float>) -> Array2<Float> {
+/// Softmax of every row. Takes an owned matrix or a view.
+pub fn softmax<S: ndarray::Data<Elem = Float>>(
+    inputs: &ndarray::ArrayBase<S, ndarray::Ix2>,
+) -> Array2<Float> {
     let mut result = inputs.to_owned();
     let row_softmax = |mut row: ndarray::ArrayViewMut1<Float>| {
         let max = row.fold(Float::NEG_INFINITY, |acc, &x| x.max(acc));

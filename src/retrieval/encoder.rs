@@ -63,10 +63,7 @@ impl TextEncoder {
     }
 
     pub fn n_params(&self) -> usize {
-        self.params()
-            .iter()
-            .map(|p| p.shape().0 * p.shape().1)
-            .sum()
+        self.params().iter().map(|p| p.len()).sum()
     }
 
     /// One vector per token: the sequences' tokens as stacked rows,

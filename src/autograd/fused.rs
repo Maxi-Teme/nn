@@ -16,30 +16,33 @@
 //! independent, so [rayon](https://docs.rs/rayon) hands them out to a
 //! thread pool.
 
-use ndarray::{Array1, Array2, ArrayView2, Axis, s};
+use ndarray::{Array1, Array2, ArrayD, ArrayView2, Axis, s};
 use rayon::prelude::*;
 
 use super::Tensor;
+use super::matrix::{AsMatrix, rows_of, unflatten};
 use super::ops::{InputGrad, Op};
 use crate::Float;
 
 impl Tensor {
     /// `self · weights + bias`: a dense layer, `(n x k) · (k x m) + (1 x
-    /// m)`.
+    /// m)`. With more axes, every row along the last axis goes through
+    /// the layer: `(..., k) -> (..., m)`.
     pub fn linear(&self, weights: &Tensor, bias: &Tensor) -> Tensor {
         let value = {
-            let (x, w, b) = (self.value(), weights.value(), bias.value());
+            let (xv, wv, bv) = (self.value(), weights.value(), bias.value());
+            let (x, w, b) = (rows_of(&xv), wv.matrix(), bv.matrix());
             assert_eq!(
                 x.ncols(),
                 w.nrows(),
                 "linear: input {:?} does not fit weights {:?}",
-                x.dim(),
+                xv.shape(),
                 w.dim()
             );
             assert_eq!(b.dim(), (1, w.ncols()), "linear: bias shape");
-            let mut y = x.dot(&*w);
-            y += &*b;
-            y
+            let mut y = x.dot(&w);
+            y += &b;
+            unflatten(y, xv.shape())
         };
         Tensor::from_op(
             value,
@@ -52,7 +55,8 @@ impl Tensor {
     }
 
     /// Layer normalization of every row: `(x - mean) / sqrt(var + eps) *
-    /// gamma + beta`, with `gamma` and `beta` of shape `1 x m`. See
+    /// gamma + beta`, with `gamma` and `beta` of shape `1 x m`. With more
+    /// axes, along the last one. See
     /// [`LayerNorm`](crate::modules::LayerNorm).
     pub fn layer_norm(
         &self,
@@ -60,7 +64,9 @@ impl Tensor {
         beta: &Tensor,
         eps: Float,
     ) -> Tensor {
-        let x = self.value();
+        let xv = self.value();
+        let shape = xv.shape().to_vec();
+        let x = rows_of(&xv);
         let cols = x.ncols() as Float;
         let mut normalized = x.to_owned();
         let mut inv_std = Array1::zeros(x.nrows());
@@ -74,7 +80,11 @@ impl Tensor {
             row *= *inv;
         }
         drop(x);
-        let value = &normalized * &*gamma.value() + &*beta.value();
+        drop(xv);
+        let value = unflatten(
+            &normalized * &gamma.value().matrix() + beta.value().matrix(),
+            &shape,
+        );
         Tensor::from_op(
             value,
             Op::LayerNorm {
@@ -113,15 +123,16 @@ impl Tensor {
         n_heads: usize,
         causal: bool,
     ) -> Tensor {
-        let (qv, kv, vv) = (q.value(), k.value(), v.value());
+        let (qg, kg, vg) = (q.value(), k.value(), v.value());
+        let (qv, kv, vv) = (qg.matrix(), kg.matrix(), vg.matrix());
         let (rows, dim) = qv.dim();
         assert!(kv.dim() == (rows, dim) && vv.dim() == (rows, dim));
         assert!(n_heads > 0 && dim % n_heads == 0, "dim % n_heads != 0");
         assert_eq!(lengths.iter().sum::<usize>(), rows, "lengths vs rows");
         assert!(lengths.iter().all(|&n| n > 0), "empty sequence");
         let blocks = Blocks::new(lengths, dim, n_heads);
-        // Plain references: the `Ref` guards cannot cross threads.
-        let (qa, ka, va) = (&*qv, &*kv, &*vv);
+        // Plain views: the `Ref` guards cannot cross threads.
+        let (qa, ka, va) = (&qv, &kv, &vv);
 
         // Every (sequence, head) pair on its own core.
         let results: Vec<(Array2<Float>, Array2<Float>)> = blocks
@@ -149,7 +160,7 @@ impl Tensor {
             value.slice_mut(block.slice()).assign(&out);
             weights.push(w);
         }
-        drop((qv, kv, vv));
+        drop((qg, kg, vg));
 
         Tensor::from_op(
             value,
@@ -189,8 +200,8 @@ impl Block {
         s![self.rows.clone(), self.cols.clone()]
     }
 
-    fn of<'a>(&self, a: &'a Array2<Float>) -> ArrayView2<'a, Float> {
-        a.slice(self.slice())
+    fn of<'a>(&self, a: &ArrayView2<'a, Float>) -> ArrayView2<'a, Float> {
+        (*a).slice_move(self.slice())
     }
 }
 
@@ -220,19 +231,23 @@ pub(super) fn linear_backward(
     x: &Tensor,
     w: &Tensor,
     b: &Tensor,
-    grad: &Array2<Float>,
+    grad: &ArrayD<Float>,
 ) -> Vec<InputGrad> {
     let mut out = Vec::new();
+    let g = rows_of(grad);
     if x.requires_grad() {
-        out.push(InputGrad::full(x, grad.dot(&w.value().t())));
+        let dx = g.dot(&w.value().matrix().t());
+        out.push(InputGrad::full(x, unflatten(dx, &x.shape())));
     }
     if w.requires_grad() {
-        out.push(InputGrad::full(w, x.value().t().dot(grad)));
+        let xv = x.value();
+        let dw = rows_of(&xv).t().dot(&g);
+        out.push(InputGrad::full(w, dw.into_dyn()));
     }
     if b.requires_grad() {
         out.push(InputGrad::full(
             b,
-            grad.sum_axis(Axis(0)).insert_axis(Axis(0)),
+            g.sum_axis(Axis(0)).insert_axis(Axis(0)).into_dyn(),
         ));
     }
     out
@@ -248,21 +263,22 @@ pub(super) fn layer_norm_backward(
     beta: &Tensor,
     normalized: &Array2<Float>,
     inv_std: &Array1<Float>,
-    grad: &Array2<Float>,
+    grad: &ArrayD<Float>,
 ) -> Vec<InputGrad> {
     let mut out = Vec::new();
+    let grad = rows_of(grad);
     if gamma.requires_grad() {
-        let g = (grad * normalized).sum_axis(Axis(0)).insert_axis(Axis(0));
-        out.push(InputGrad::full(gamma, g));
+        let g = (&grad * normalized).sum_axis(Axis(0)).insert_axis(Axis(0));
+        out.push(InputGrad::full(gamma, g.into_dyn()));
     }
     if beta.requires_grad() {
         out.push(InputGrad::full(
             beta,
-            grad.sum_axis(Axis(0)).insert_axis(Axis(0)),
+            grad.sum_axis(Axis(0)).insert_axis(Axis(0)).into_dyn(),
         ));
     }
     if x.requires_grad() {
-        let mut dx = grad * &*gamma.value();
+        let mut dx = &grad * &gamma.value().matrix();
         let cols = dx.ncols() as Float;
         for ((mut d, xhat), &s) in dx
             .rows_mut()
@@ -276,7 +292,7 @@ pub(super) fn layer_norm_backward(
                 *d = s * (*d - mean_d - xh * mean_dx)
             });
         }
-        out.push(InputGrad::full(x, dx));
+        out.push(InputGrad::full(x, unflatten(dx, &x.shape())));
     }
     out
 }
@@ -299,11 +315,12 @@ pub(super) fn attention_backward(
     lengths: &[usize],
     n_heads: usize,
     weights: &[Array2<Float>],
-    grad: &Array2<Float>,
+    grad: &ArrayView2<'_, Float>,
 ) -> Vec<InputGrad> {
-    let (qv, kv, vv) = (q.value(), k.value(), v.value());
+    let (qg, kg, vg) = (q.value(), k.value(), v.value());
+    let (qv, kv, vv) = (qg.matrix(), kg.matrix(), vg.matrix());
     let blocks = Blocks::new(lengths, qv.ncols(), n_heads);
-    let (qa, ka, va) = (&*qv, &*kv, &*vv);
+    let (qa, ka, va) = (&qv, &kv, &vv);
 
     let parts: Vec<[Array2<Float>; 3]> = blocks
         .list
@@ -321,7 +338,7 @@ pub(super) fn attention_backward(
         .collect();
 
     let shape = qv.dim();
-    drop((qv, kv, vv));
+    drop((qg, kg, vg));
     let mut full = [
         Array2::zeros(shape),
         Array2::zeros(shape),
@@ -336,6 +353,6 @@ pub(super) fn attention_backward(
     [(q, dq), (k, dk), (v, dv)]
         .into_iter()
         .filter(|(t, _)| t.requires_grad())
-        .map(|(t, g)| InputGrad::full(t, g))
+        .map(|(t, g)| InputGrad::full(t, g.into_dyn()))
         .collect()
 }

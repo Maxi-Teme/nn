@@ -10,7 +10,9 @@ mod common;
 use common::{TINY, assert_close, random};
 use ndarray::{Array2, array};
 use nn::Float;
-use nn::autograd::{GRADIENT_TOLERANCE, Tensor, check_gradients, no_grad};
+use nn::autograd::{
+    AsMatrix, GRADIENT_TOLERANCE, Tensor, check_gradients, no_grad,
+};
 use nn::functions::softmax_and_cce_grad;
 
 const TOL: Float = GRADIENT_TOLERANCE;
@@ -31,7 +33,7 @@ fn check(params: &[Tensor], f: impl Fn() -> Tensor) {
 /// Weighted sums make every output entry matter differently, which catches
 /// transposed or swapped gradients that a plain `sum` would hide.
 fn weighted_sum(t: &Tensor) -> Tensor {
-    let (rows, cols) = t.shape();
+    let (rows, cols) = t.shape2();
     let weights = Array2::from_shape_fn((rows, cols), |(i, j)| {
         1.0 + i as Float + 0.5 * j as Float
     });
@@ -71,9 +73,12 @@ fn broadcast_gradient_has_input_shape() {
     let a = param(5, 3);
     let bias = param(1, 3);
     a.add(&bias).sum().backward();
-    assert_eq!(bias.grad().unwrap().dim(), (1, 3));
+    assert_eq!(bias.grad().unwrap().shape(), [1, 3]);
     // Each bias entry was added to 5 rows.
-    assert_eq!(*bias.grad().unwrap(), Array2::from_elem((1, 3), 5.0));
+    assert_eq!(
+        *bias.grad().unwrap(),
+        Array2::from_elem((1, 3), 5.0).into_dyn()
+    );
 }
 
 #[test]
@@ -138,7 +143,7 @@ fn log_softmax_is_stable_for_large_logits() {
     let a = Tensor::new(array![[1000.0, 0.0, -1000.0]]);
     let y = a.log_softmax();
     assert!(y.value().iter().all(|v| v.is_finite()));
-    assert!(y.value()[(0, 0)].abs() < TINY);
+    assert!(y.value()[[0, 0]].abs() < TINY);
 }
 
 /// Autograd through `log_softmax` reproduces the hand-derived shortcut
@@ -160,7 +165,7 @@ fn cross_entropy_gradient_matches_hand_derived_formula() {
     loss.backward();
 
     let expected = softmax_and_cce_grad(
-        &nn::functions::softmax(&logits.value()),
+        &nn::functions::softmax(&logits.value().matrix()),
         &targets,
     );
     assert_close(&logits.grad().unwrap(), &expected, TINY);
@@ -174,7 +179,7 @@ fn tensor_used_several_times() {
     let x = Tensor::param(array![[3.0]]);
     // y = x * x + x  =>  dy/dx = 2x + 1 = 7
     x.mul(&x).add(&x).backward();
-    assert_eq!(x.grad().unwrap()[(0, 0)], 7.0);
+    assert_eq!(x.grad().unwrap()[[0, 0]], 7.0);
 }
 
 #[test]
@@ -201,7 +206,7 @@ fn leaf_gradients_accumulate_until_zeroed() {
     let x = Tensor::param(array![[2.0]]);
     x.scale(3.0).backward();
     x.scale(3.0).backward();
-    assert_eq!(x.grad().unwrap()[(0, 0)], 6.0);
+    assert_eq!(x.grad().unwrap()[[0, 0]], 6.0);
     x.zero_grad();
     assert!(x.grad().is_none());
 }
@@ -213,7 +218,7 @@ fn backward_twice_on_same_graph_does_not_double_count_intermediates() {
     y.backward();
     x.zero_grad();
     y.backward();
-    assert_eq!(x.grad().unwrap()[(0, 0)], 2.0);
+    assert_eq!(x.grad().unwrap()[[0, 0]], 2.0);
 }
 
 #[test]
@@ -222,7 +227,7 @@ fn constants_get_no_gradient() {
     let p = Tensor::param(array![[3.0, 4.0]]);
     c.mul(&p).sum().backward();
     assert!(c.grad().is_none());
-    assert_eq!(*p.grad().unwrap(), array![[1.0, 2.0]]);
+    assert_eq!(*p.grad().unwrap(), array![[1.0, 2.0]].into_dyn());
 }
 
 #[test]
@@ -249,7 +254,7 @@ fn deep_chain_does_not_overflow_the_stack() {
         y = y.scale(1.0);
     }
     y.backward();
-    assert_eq!(x.grad().unwrap()[(0, 0)], 1.0);
+    assert_eq!(x.grad().unwrap()[[0, 0]], 1.0);
 }
 
 #[test]
@@ -269,9 +274,9 @@ fn log_sigmoid_gradient_and_stability() {
     let extreme = Tensor::new(array![[-1000.0, 0.0, 1000.0]]);
     let y = extreme.log_sigmoid();
     let y = y.value();
-    assert!((y[(0, 0)] + 1000.0).abs() < TINY);
-    assert!((y[(0, 1)] - (0.5 as Float).ln()).abs() < TINY);
-    assert!(y[(0, 2)].abs() < TINY);
+    assert!((y[[0, 0]] + 1000.0).abs() < TINY);
+    assert!((y[[0, 1]] - (0.5 as Float).ln()).abs() < TINY);
+    assert!(y[[0, 2]].abs() < TINY);
 }
 
 #[test]
@@ -286,6 +291,7 @@ fn gather_rows_gradient_adds_repeated_lookups() {
     table.zero_grad();
     table.gather_rows(&indices).sum().backward();
     let grad = table.grad().unwrap();
+    let grad = grad.matrix();
     assert_eq!(grad.row(2).to_vec(), [2.0, 2.0, 2.0]);
     assert_eq!(grad.row(3).to_vec(), [0.0, 0.0, 0.0]);
 }

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::autograd::{Tensor, no_grad};
+use crate::autograd::{AsMatrix, Tensor, no_grad};
 use crate::retrieval::{TextEncoder, TextEncoderConfig};
 use crate::{Dense, NNError};
 
@@ -93,10 +93,7 @@ impl Reader {
     }
 
     pub fn n_params(&self) -> usize {
-        self.params()
-            .iter()
-            .map(|p| p.shape().0 * p.shape().1)
-            .sum()
+        self.params().iter().map(|p| p.len()).sum()
     }
 
     /// `question [SEP] passage`, cut to fit. Returns the sequence and the
@@ -244,6 +241,7 @@ impl Reader {
         let offset = input.1;
         let scores = no_grad(|| self.scores(&[input]));
         let (start, end) = (scores[0].0.value(), scores[0].1.value());
+        let (start, end) = (start.matrix(), end.matrix());
         let len = start.ncols();
 
         let mut best: Option<SpanAnswer> = None;

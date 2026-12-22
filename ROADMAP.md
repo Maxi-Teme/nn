@@ -41,11 +41,20 @@ early. The generative model follows as its own branch.
 
 ### 1. Autograd ✅
 
-A reverse-mode automatic differentiation engine on 2-D tensors
+A reverse-mode automatic differentiation engine on tensors
 (`src/autograd/`). Every operation knows its forward value and its local
 derivative; `backward()` applies the chain rule across the whole graph.
 Layers become forward-only code, and gradient checking against finite
 differences tests every rule.
+
+Tensors started as matrices only. They now have any number of axes, with
+NumPy-style broadcasting, batched matrix products over the last two axes,
+`reshape`, `permute`, `narrow`, `concat` and reductions along one axis.
+Row-wise operations (softmax, layer norm, dense layers, cross-entropy)
+act on the last axis. The models keep their matrix layout and speed; the
+extra axes are there for models that need them, such as convolutions or
+attention written as `(batch, heads, time, head_dim)` (see
+`tests/tensor_nd.rs`).
 
 Example: `cargo run --example autograd_basics`.
 

@@ -6,7 +6,7 @@ use std::path::Path;
 use ndarray::Array2;
 use serde::{Deserialize, Serialize};
 
-use crate::autograd::{Tensor, no_grad};
+use crate::autograd::{AsMatrix, Tensor, no_grad};
 use crate::data::{batches, select_rows};
 use crate::{Layer, Loss, NNError, Optimizer};
 
@@ -159,7 +159,7 @@ impl Sequential {
             for layer in &self.layers {
                 output = layer.forward(&output, false);
             }
-            output.value().clone()
+            output.value().matrix().to_owned()
         })
     }
 

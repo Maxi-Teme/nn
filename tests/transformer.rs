@@ -3,7 +3,9 @@ mod common;
 use common::{TINY, random};
 use ndarray_rand::rand::SeedableRng;
 use ndarray_rand::rand::rngs::StdRng;
-use nn::autograd::{GRADIENT_TOLERANCE, Tensor, check_gradients, no_grad};
+use nn::autograd::{
+    AsMatrix, GRADIENT_TOLERANCE, Tensor, check_gradients, no_grad,
+};
 use nn::language_model::{
     TransformerLm, TransformerLmConfig, sample_batch, windows_at,
 };
@@ -78,6 +80,7 @@ fn causal_attention_does_not_look_ahead_or_across_sequences() {
         no_grad(|| attention.forward(&Tensor::new(changed), &[4, 4], true));
 
     let (before, after) = (before.value(), after.value());
+    let (before, after) = (before.matrix(), after.matrix());
     for row in 0..8 {
         let same = before.row(row) == after.row(row);
         // Only row 3 itself may change.
@@ -184,7 +187,7 @@ fn language_model_save_load_keeps_predictions() {
 fn assert_same(params: &[Tensor], fused: Tensor, unfused: Tensor) {
     let tol = 1e3 * TINY;
     common::assert_close(&fused.value(), &unfused.value(), tol);
-    let grads = |out: Tensor| -> Vec<ndarray::Array2<Float>> {
+    let grads = |out: Tensor| -> Vec<ndarray::ArrayD<Float>> {
         for p in params {
             p.zero_grad();
         }
@@ -200,8 +203,8 @@ fn assert_same(params: &[Tensor], fused: Tensor, unfused: Tensor) {
 #[test]
 fn fused_layer_norm_matches_composed() {
     let norm = LayerNorm::new(5);
-    *norm.gamma.value_mut() = random(1, 5, 0.5, 1.5);
-    *norm.beta.value_mut() = random(1, 5, -0.5, 0.5);
+    *norm.gamma.value_mut() = random(1, 5, 0.5, 1.5).into_dyn();
+    *norm.beta.value_mut() = random(1, 5, -0.5, 0.5).into_dyn();
     let x = Tensor::param(random(4, 5, -3.0, 3.0));
     let mut params = norm.params();
     params.push(x.clone());

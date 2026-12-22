@@ -89,8 +89,8 @@ pub fn contrastive_loss(
     passages: &Tensor,
     temperature: Float,
 ) -> Tensor {
-    let n = queries.shape().0;
-    assert_eq!(passages.shape().0, n, "one passage per query");
+    let n = queries.shape2().0;
+    assert_eq!(passages.shape2().0, n, "one passage per query");
     let targets: Vec<usize> = (0..n).collect();
     let scores = queries.matmul(&passages.t()).scale(1.0 / temperature);
     scores

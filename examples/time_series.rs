@@ -27,7 +27,7 @@ use std::ops::Range;
 use ndarray::{Array2, s};
 use ndarray_rand::rand;
 use ndarray_rand::rand_distr::{Distribution, Normal};
-use nn::autograd::{Tensor, no_grad};
+use nn::autograd::{AsMatrix, Tensor, no_grad};
 use nn::data::{batches, select_rows};
 use nn::optimizer::clip_grad_norm;
 use nn::{Dense, Float, Optimizer};
@@ -186,7 +186,12 @@ impl Mlp {
     }
 
     fn predict(&self, x: &Array2<Float>) -> Array2<Float> {
-        no_grad(|| self.forward(&Tensor::new(x.clone())).value().clone())
+        no_grad(|| {
+            self.forward(&Tensor::new(x.clone()))
+                .value()
+                .matrix()
+                .to_owned()
+        })
     }
 
     fn params(&self) -> Vec<Tensor> {

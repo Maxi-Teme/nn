@@ -23,8 +23,9 @@ cargo run --release --features accelerate --example benchmark   # macOS
 
 ## What's in it
 
-- `autograd`: a reverse-mode automatic differentiation engine on 2-D
-  tensors. Build a computation from `Tensor` operations, call `backward()`
+- `autograd`: a reverse-mode automatic differentiation engine on
+  n-dimensional tensors, with NumPy-style broadcasting, batched matrix
+  products, reshape and permute. Build a computation from `Tensor` operations, call `backward()`
   on the loss, and every parameter holds its gradient. Includes gradient
   checking against finite differences.
 - `Sequential` model with `fit` (one full-batch step) and `fit_epoch`

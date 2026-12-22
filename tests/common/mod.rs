@@ -1,7 +1,7 @@
 //! Shared helpers for the integration tests.
 #![allow(dead_code)]
 
-use ndarray::Array2;
+use ndarray::{Array2, ArrayBase, Data, Dimension};
 use ndarray_rand::RandomExt;
 use ndarray_rand::rand_distr::Uniform;
 use nn::Float;
@@ -22,11 +22,19 @@ const FD_EPS: Float = 1e-6;
 /// Asserts that two arrays have the same shape and are element-wise within
 /// `tol` of each other.
 #[track_caller]
-pub fn assert_close(
-    actual: &Array2<Float>,
-    expected: &Array2<Float>,
+///
+/// The two may differ in their dimension type (an `ArrayD` from a tensor
+/// against an `Array2` literal) as long as the shapes match.
+pub fn assert_close<A, B, D1, D2>(
+    actual: &ArrayBase<A, D1>,
+    expected: &ArrayBase<B, D2>,
     tol: Float,
-) {
+) where
+    A: Data<Elem = Float>,
+    B: Data<Elem = Float>,
+    D1: Dimension,
+    D2: Dimension,
+{
     assert_eq!(actual.shape(), expected.shape(), "shape mismatch");
     for ((idx, a), e) in actual.indexed_iter().zip(expected.iter()) {
         assert!(

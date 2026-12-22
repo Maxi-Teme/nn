@@ -39,7 +39,7 @@ impl Loss {
     /// Cross-entropy is `-sum_i t_i ln p_i` per row: only the log
     /// probability of the true class counts.
     pub fn forward(&self, predictions: &Tensor, targets: &Tensor) -> Tensor {
-        let n = predictions.shape().0 as Float;
+        let n = predictions.shape2().0 as Float;
         let log_probabilities = match self {
             Self::CategoricalCrossEntropy => predictions
                 .clamp(PROBABILITY_EPSILON, 1.0 - PROBABILITY_EPSILON)

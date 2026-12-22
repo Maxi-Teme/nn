@@ -19,7 +19,7 @@
 //! [`Sequential::params`]: crate::Sequential::params
 
 use crate::Float;
-use ndarray::{Array2, Zip};
+use ndarray::{ArrayD, Zip};
 use serde::{Deserialize, Serialize};
 
 use crate::autograd::Tensor;
@@ -108,7 +108,7 @@ pub struct Sgd {
     pub learning_rate: Float,
     pub momentum: Float,
     /// One velocity per parameter. Saved, so training can resume exactly.
-    velocities: Vec<Array2<Float>>,
+    velocities: Vec<ArrayD<Float>>,
 }
 
 impl Sgd {
@@ -169,8 +169,8 @@ pub struct Adam {
     /// Running means of the gradient and of its square, one array per
     /// parameter. Saved with the optimizer, so training resumes where it
     /// stopped instead of starting Adam's averages from zero again.
-    m: Vec<Array2<Float>>,
-    v: Vec<Array2<Float>>,
+    m: Vec<ArrayD<Float>>,
+    v: Vec<ArrayD<Float>>,
 }
 
 impl Adam {
@@ -216,11 +216,14 @@ impl Adam {
 
 /// Makes `state` hold one zero array per parameter, shaped like it. Resets
 /// the state if the parameters changed shape (a different model).
-fn ensure_state(state: &mut Vec<Array2<Float>>, params: &[Tensor]) {
+fn ensure_state(state: &mut Vec<ArrayD<Float>>, params: &[Tensor]) {
     let matches = state.len() == params.len()
-        && state.iter().zip(params).all(|(s, p)| s.dim() == p.shape());
+        && state
+            .iter()
+            .zip(params)
+            .all(|(s, p)| s.shape() == p.shape().as_slice());
     if !matches {
-        *state = params.iter().map(|p| Array2::zeros(p.shape())).collect();
+        *state = params.iter().map(|p| ArrayD::zeros(p.shape())).collect();
     }
 }
 

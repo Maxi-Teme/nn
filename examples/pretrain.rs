@@ -215,7 +215,7 @@ fn main() -> Result<(), NNError> {
     let tokens_per_step = run.batch_size * CONTEXT;
     let n_params = model.n_params();
     let non_embedding = n_params
-        - model.token_embedding.params()[0].shape().0 * config.dim
+        - model.token_embedding.params()[0].len()
         - CONTEXT * config.dim
         - (config.dim + 1) * config.vocab_size;
     println!(

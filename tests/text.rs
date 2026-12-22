@@ -110,7 +110,7 @@ fn word2vec_loss_gradients_match_numeric() {
     let model = Word2Vec::new(6, 4);
     // Give the context vectors non-zero values so every term matters.
     model.context.table.value_mut().mapv_inplace(|_| 0.3);
-    model.context.table.value_mut()[(2, 1)] = -0.5;
+    model.context.table.value_mut()[[2, 1]] = -0.5;
 
     let error = check_gradients(&model.params(), || {
         model.loss(&[0, 1, 0], &[2, 3, 4], &[5, 1, 2, 2, 3, 0])

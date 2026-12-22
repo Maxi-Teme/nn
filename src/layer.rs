@@ -121,11 +121,11 @@ impl Dense {
     }
 
     pub fn n_inputs(&self) -> usize {
-        self.weights.shape().0
+        self.weights.shape2().0
     }
 
     pub fn n_outputs(&self) -> usize {
-        self.weights.shape().1
+        self.weights.shape2().1
     }
 }
 
@@ -173,8 +173,8 @@ impl Dropout {
     /// so autograd routes the gradient through the kept entries only.
     pub fn forward(&self, inputs: &Tensor, training: bool) -> Tensor {
         assert_eq!(
-            inputs.shape().1,
-            self.n_inputs,
+            inputs.shape().last().copied(),
+            Some(self.n_inputs),
             "Dropout layer expected {} inputs",
             self.n_inputs
         );
@@ -184,13 +184,13 @@ impl Dropout {
         inputs.mul(&Tensor::new(self.new_mask(inputs.shape())))
     }
 
-    fn new_mask(&self, shape: (usize, usize)) -> Array2<Float> {
+    fn new_mask(&self, shape: Vec<usize>) -> ndarray::ArrayD<Float> {
         let (numerator, denominator) = self.frac;
         let keep_scale =
             denominator as Float / (denominator - numerator) as Float;
         let mut rng = ndarray_rand::rand::rng();
 
-        Array2::from_shape_simple_fn(shape, || {
+        ndarray::ArrayD::from_shape_simple_fn(shape, || {
             if rng.random_ratio(numerator, denominator) {
                 0.0
             } else {

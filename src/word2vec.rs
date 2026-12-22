@@ -46,7 +46,7 @@ use ndarray_rand::rand::Rng;
 use ndarray_rand::rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 
-use crate::autograd::Tensor;
+use crate::autograd::{AsMatrix, Tensor};
 use crate::modules::Embedding;
 use crate::{NNError, Optimizer};
 
@@ -196,7 +196,7 @@ impl Word2Vec {
 
     /// The embedding of token `id`.
     pub fn vector(&self, id: usize) -> Array1<Float> {
-        self.center.table.value().row(id).to_owned()
+        self.center.table.value().matrix().row(id).to_owned()
     }
 
     /// The `k` tokens whose embeddings point most nearly in the same

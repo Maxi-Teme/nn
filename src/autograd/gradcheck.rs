@@ -7,7 +7,7 @@
 //! a hand-written backward rule.
 
 use crate::Float;
-use ndarray::Array2;
+use ndarray::ArrayD;
 
 use super::{Tensor, no_grad};
 
@@ -19,18 +19,18 @@ pub fn numeric_gradient(
     param: &Tensor,
     f: impl Fn() -> Tensor,
     eps: Float,
-) -> Array2<Float> {
-    let mut grad = Array2::zeros(param.shape());
+) -> ArrayD<Float> {
+    let mut grad = ArrayD::zeros(param.shape());
     let eval = || no_grad(|| f().item());
 
     for (idx, g) in grad.indexed_iter_mut() {
-        let original = param.value()[idx];
+        let original = param.value()[&idx];
 
-        param.value_mut()[idx] = original + eps;
+        param.value_mut()[&idx] = original + eps;
         let plus = eval();
-        param.value_mut()[idx] = original - eps;
+        param.value_mut()[&idx] = original - eps;
         let minus = eval();
-        param.value_mut()[idx] = original;
+        param.value_mut()[&idx] = original;
 
         *g = (plus - minus) / (2.0 * eps);
     }
@@ -85,7 +85,7 @@ pub fn check_gradients(params: &[Tensor], f: impl Fn() -> Tensor) -> Float {
         let analytic = param
             .grad()
             .map(|g| g.clone())
-            .unwrap_or_else(|| Array2::zeros(param.shape()));
+            .unwrap_or_else(|| ArrayD::zeros(param.shape()));
         for (a, n) in analytic.iter().zip(&numeric) {
             let error = (a - n).abs() / (a.abs() + n.abs()).max(1.0);
             max_error = max_error.max(error);

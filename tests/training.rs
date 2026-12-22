@@ -48,8 +48,8 @@ fn adam_first_step_has_learning_rate_size() {
 
     Optimizer::adam(0.01).step(std::slice::from_ref(&p));
     let value = p.value();
-    assert!((value[(0, 0)] + 0.01).abs() < TINY, "{value}");
-    assert!((value[(0, 1)] - 0.01).abs() < 1e-6, "{value}");
+    assert!((value[[0, 0]] + 0.01).abs() < TINY, "{value}");
+    assert!((value[[0, 1]] - 0.01).abs() < 1e-6, "{value}");
 }
 
 #[test]
@@ -100,8 +100,8 @@ fn clip_grad_norm_caps_the_total_norm() {
 
     let norm = clip_grad_norm(&[a.clone(), b.clone()], 1.0);
     assert!((norm - 5.0).abs() < TINY);
-    assert!((a.grad().unwrap()[(0, 0)] - 0.6).abs() < TINY);
-    assert!((b.grad().unwrap()[(0, 0)] - 0.8).abs() < TINY);
+    assert!((a.grad().unwrap()[[0, 0]] - 0.6).abs() < TINY);
+    assert!((b.grad().unwrap()[[0, 0]] - 0.8).abs() < TINY);
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn clip_grad_norm_leaves_small_gradients_alone() {
     let a = Tensor::param(array![[0.0]]);
     a.scale(0.5).sum().backward();
     clip_grad_norm(std::slice::from_ref(&a), 1.0);
-    assert_eq!(a.grad().unwrap()[(0, 0)], 0.5);
+    assert_eq!(a.grad().unwrap()[[0, 0]], 0.5);
 }
 
 // ---------------------------------------------------------------- schedules
@@ -167,7 +167,7 @@ fn sequential_trains_with_adam_in_mini_batches() {
     let x = random(64, 2, -1.0, 1.0);
     // Class 1 if x0 + x1 > 0.
     let y = Array2::from_shape_fn((64, 2), |(i, j)| {
-        let class = usize::from(x[(i, 0)] + x[(i, 1)] > 0.0);
+        let class = usize::from(x[[i, 0]] + x[[i, 1]] > 0.0);
         Float::from(u8::from(j == class))
     });
 

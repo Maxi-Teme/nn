@@ -1,4 +1,5 @@
-//! Reverse-mode automatic differentiation ("autograd") on 2-D tensors.
+//! Reverse-mode automatic differentiation ("autograd") on n-dimensional
+//! tensors.
 //!
 //! # The idea in one paragraph
 //!
@@ -16,13 +17,25 @@
 //! layer is now just a forward computation built from the operations in
 //! this module, and the gradients come for free.
 //!
-//! # Why only 2-D?
+//! # Shapes
 //!
-//! Every tensor here is an `ndarray::Array2<Float>` (`f32` by default): a matrix. A scalar is a
-//! 1x1 matrix and a vector is a 1xN row. Batches of samples are rows. This
-//! is enough for every model on the roadmap (see `ROADMAP.md`) and keeps
-//! shapes easy to reason about. A batch of sequences is stored as stacked
-//! rows, one row per position.
+//! A tensor holds an `ndarray::ArrayD<Float>` (`f32` by default) with any
+//! number of axes. The models in nn mostly use matrices: a scalar is a 1x1
+//! matrix, a vector a 1xN row, a batch one row per sample, and a batch of
+//! sequences stacked rows, one row per position. With more axes, the
+//! operations follow NumPy and PyTorch:
+//!
+//! - Element-wise operations broadcast: shapes line up at the last axis,
+//!   and an axis of length 1 (or a missing leading axis) is repeated.
+//! - [`Tensor::matmul`] multiplies the last two axes and treats the ones in
+//!   front as a batch; [`Tensor::t`] swaps the last two axes.
+//! - Row-wise operations (softmax, layer norm, a dense layer,
+//!   cross-entropy) act on the last axis; all other axes count rows.
+//! - [`Tensor::reshape`], [`Tensor::permute`], [`Tensor::narrow`],
+//!   [`Tensor::concat`] and [`Tensor::sum_axis`] move entries between axes.
+//!
+//! [`Tensor::value`] returns the `ArrayD`; [`AsMatrix::matrix`] views it as
+//! a matrix when the 2-D methods (`row`, `[(i, j)]`, `dot`) are needed.
 //!
 //! # Where to read on
 //!
@@ -38,8 +51,10 @@
 mod fused;
 mod gradcheck;
 mod losses;
+mod matrix;
 mod ops;
 mod tensor;
 
 pub use gradcheck::{GRADIENT_TOLERANCE, check_gradients, numeric_gradient};
+pub use matrix::AsMatrix;
 pub use tensor::{Tensor, is_grad_enabled, no_grad};

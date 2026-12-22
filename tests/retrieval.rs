@@ -205,7 +205,7 @@ fn encoder_outputs_unit_vectors_for_ragged_input() {
     let encoder = tiny_encoder();
     let out =
         encoder.forward(&[vec![1, 2, 3], vec![4], vec![5, 6, 7, 8, 9, 10, 11]]);
-    assert_eq!(out.shape(), (3, 8));
+    assert_eq!(out.shape2(), (3, 8));
     for row in out.value().rows() {
         assert!((row.dot(&row) - 1.0).abs() < TINY);
     }
